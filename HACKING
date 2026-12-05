@@ -1,0 +1,52 @@
+Localization
+============
+
+Unless you are a native English speaker, you may like to run MicropolisJ
+in your own language. MicropolisJ is designed to be run in any language
+and currently ships with built-in translations for:
+
+  * English (`en` — default base bundles)
+  * Português (Brasil) (`pt` / `pt-BR`)
+  * Deutsch (`de`)
+  * Français (`fr`)
+  * Svenska (`sv`)
+
+Players can switch between available languages at runtime via the
+`Options -> Language` menu (persisted via `java.util.prefs.Preferences`).
+
+All translation resource bundles live in the `strings/` directory:
+  * `GuiStrings*.properties` / `.utf8`     — UI labels, menus, shortcuts, colors
+  * `CityStrings*.properties` / `.utf8`    — City classes, difficulty levels, problems
+  * `CityMessages*.properties` / `.utf8`   — City alerts and notification text
+  * `StatusMessages*.properties` / `.utf8` — Zone descriptions and query ranges
+
+Using the Built-in Translation Tool
+-----------------------------------
+
+To add or edit translations with the graphical helper:
+
+ 1. Open a command prompt window and `cd` to the directory containing
+    the `micropolisj.jar` file.
+
+ 2. Run the following command to launch the translation tool (or open it
+    directly from the game's `Help -> Translate...` menu):
+
+    java -cp micropolisj.jar micropolisj.util.TranslationTool
+
+ 3. Click `Add Locale...` and enter the appropriate 2-character language
+    code, and (optionally) a 2-character country code.
+
+ 4. Next to each string, double-click the blank field and type in
+    a translation.
+
+ 5. Click `Save` (writes the translated `.properties` files into a
+    `micropolisj/` subdirectory in the working directory), or click `Test`
+    to launch a new JVM testing the chosen locale (automatically passing
+    `-Dmicropolisj.ignore_language_pref=true` so any saved in-game language
+    preference does not override the tested locale).
+
+ 6. Close the translation tool. To bundle a new locale permanently into
+    the project, copy the generated `.properties` files into `strings/`,
+    register the language in `MainWindow.SUPPORTED_LANGUAGES`, and rebuild
+    with `./compile.sh`. (Upstream translations may also be submitted to
+    jason@long.name.)

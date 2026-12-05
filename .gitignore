@@ -1,0 +1,41 @@
+# Artefatos de build e compilação Java
+/build/
+*.class
+*.jar
+*.war
+*.ear
+/extlib/
+
+# Empacotamento e documentação gerada (build.xml)
+/docs/api/
+/graphics/generated/
+/MicropolisJ.app/
+micropolisj-*.zip
+
+# Arquivos gerados em tempo de execução (cidades salvas e traduções locais)
+*.cty
+/micropolisj/
+
+# Logs de crash da JVM
+hs_err_pid*
+replay_pid*
+
+# IDEs e editores
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.project
+.classpath
+.factorypath
+.*.swp
+*.swp
+*.swo
+*~
+
+# Arquivos do sistema operacional
+.DS_Store
+Thumbs.db
+Desktop.ini

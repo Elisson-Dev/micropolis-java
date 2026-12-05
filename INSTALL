@@ -1,0 +1,52 @@
+Prerequisites
+=============
+
+To build MicropolisJ you will need:
+ * Java Development Kit (JDK 7 or newer; tested on modern JDKs such as OpenJDK 25)
+ * Optionally, Apache Ant (http://ant.apache.org) if building with `build.xml`
+   on an older JDK that still supports `-source 1.6 -target 1.6`.
+
+
+Building the Package (Recommended on Modern JDKs)
+=================================================
+
+  1. `cd' to the directory containing the package's source code.
+
+  2. Run `./compile.sh` to compile the Java sources (UTF-8), generate the
+     tile spritesheets (`16x16`, `8x8`, `32x32`, `sm`), copy resources and
+     localization bundles, and package `micropolisj.jar`.
+
+  3. To remove generated build artifacts (`build/` and `micropolisj.jar`), run:
+     `./compile.sh clean`
+
+
+Building the Package with Apache Ant (Legacy)
+=============================================
+
+  1. `cd' to the directory containing the package's source code.
+
+  2. Type `ant` to compile and package `micropolisj.jar` (note: `build.xml`
+     sets `source="1.6" target="1.6"` and uses `<native2ascii>`, which are
+     not supported by recent JDK releases).
+
+
+Generating Javadoc
+==================
+
+To generate the HTML API documentation in `docs/api`:
+
+    javadoc -encoding UTF-8 -d docs/api -private -sourcepath src -subpackages micropolisj
+
+
+Installing MicropolisJ
+======================
+
+Everything you need to run the program is contained within the `micropolisj.jar`
+file, so just copy that file to wherever you like.
+
+
+Running MicropolisJ
+===================
+
+Type `java -jar micropolisj.jar` to run the program.
+

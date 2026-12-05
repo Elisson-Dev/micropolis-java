@@ -1,0 +1,54 @@
+Save files (`.cty`) follow the classic SimCity/Micropolis big-endian binary
+format, totaling 27,120 bytes (`0x69F0`).
+
+Note: Some classic SimCity editions prepend an extra 128-byte header (file
+size > 27,120 bytes). When loading from a `File`, `Micropolis.load(File)`
+automatically detects and skips those first 128 bytes before reading the
+layout below.
+
+Section Layout (Big-Endian)
+---------------------------
+
+Offset 0x0000 (480 B)   : History of residential levels (240 signed 16-bit ints)
+       0x01E0 (480 B)   : History of commercial levels (240 signed 16-bit ints)
+       0x03C0 (480 B)   : History of industrial levels (240 signed 16-bit ints)
+       0x05A0 (480 B)   : History of crime levels (240 signed 16-bit ints)
+       0x0780 (480 B)   : History of pollution levels (240 signed 16-bit ints)
+       0x0960 (480 B)   : History of cash flow / money (240 signed 16-bit ints)
+       0x0B40 (240 B)   : Miscellaneous values (120 16-bit words; see below)
+       0x0C30 (24000 B) : Map data — 120 x 100 16-bit tiles, column-major
+                          (west to east, north to south)
+
+Miscellaneous Block (`0x0B40`, 16-bit word indices 0..119)
+----------------------------------------------------------
+
+  Word  0..1  : Reserved / ignored
+  Word  2..4  : resPop, comPop, indPop
+  Word  5..7  : resValve, comValve, indValve
+  Word  8..9  : cityTime (32-bit int)
+  Word 10..11 : crimeRamp, polluteRamp
+  Word 12..14 : landValueAverage, crimeAverage, pollutionAverage
+  Word 15     : gameLevel (0..2)
+  Word 16..17 : cityClass (0..5), cityScore (1..999)
+  Word 18..49 : Reserved / padding (0)
+  Word 50..51 : totalFunds (32-bit int)
+  Word 52..54 : autoBulldoze, autoBudget, autoGo (0 or 1)
+  Word 55     : userSoundOn (ignored on load; written as 1)
+  Word 56     : cityTax (0..20)
+  Word 57     : simSpeed ordinal (0..4)
+  Word 58..59 : policePercent (16.16 fixed-point: value / 65536.0)
+  Word 60..61 : firePercent   (16.16 fixed-point: value / 65536.0)
+  Word 62..63 : roadPercent   (16.16 fixed-point: value / 65536.0)
+  Word 64..119: Reserved / padding (0)
+
+Map Data (`0x0C30`, 12,000 x 16-bit values)
+-------------------------------------------
+
+Each 16-bit entry stores the tile ID in bits 0..9 (`LOMASK = 0x03FF`) and
+status flags in bits 10..15:
+  * Bit 10 (`0x0400`, ZONEBIT) : Synthesized on save; cleared on load
+  * Bit 11 (`0x0800`, ANIMBIT) : Synthesized on save; cleared on load
+  * Bit 12 (`0x1000`, BULLBIT) : Synthesized on save; cleared on load
+  * Bit 13 (`0x2000`, BURNBIT) : Synthesized on save; cleared on load
+  * Bit 14 (`0x4000`, CONDBIT) : Synthesized on save; cleared on load
+  * Bit 15 (`0x8000`, PWRBIT)  : Preserved (indicates tile is powered)

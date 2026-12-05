@@ -1,0 +1,46 @@
+===============
+The Recipe File
+===============
+
+The `tiles.rc` file is the recipe file for generating the tile spritesheets
+and defining tile metadata (parsed by `TileSpec` and `MakeTiles`).
+It is a plain-text file where each entry begins with a tile id (or symbolic
+name), followed by an image specification and optional attributes in
+parentheses — for example `(noburn)`, `(bulldozable)`, `(conducts)`,
+`(onpower=...)`, `(animnext=...)`, `(building=...)`, `(description=...)`.
+
+The image specification consists of one or more image layers separated
+by the pipe character (`|`). The layers are drawn in the order specified.
+
+A layer is a file name (excluding the `.png` extension), optionally followed
+by `@X,Y`, where `X,Y` specify the upper-left corner of the rectangle to
+draw. For the 3x3 minimap pass (`tile_size=3`), `MakeTiles` automatically
+prefers `<name>_3x3.png` when available.
+
+
+==============================
+Generating the composite images
+==============================
+
+To build new `tiles.png` spritesheets and `tiles.idx` indices, do the following:
+
+1. Open a terminal and `cd` to the `micropolis-java` root directory.
+
+2. Build MicropolisJ using the modern build script:
+
+    ./compile.sh
+
+   (Or, on older JDKs with Apache Ant installed, run `ant`.)
+
+3. `MakeTiles` generates four tile-size variants under the `build/` directory:
+
+    * `build/16x16/tiles.png` (+ `tiles.idx`) — default zoom (100%)
+    * `build/8x8/tiles.png`   (+ `tiles.idx`) — zoomed out (50%)
+    * `build/32x32/tiles.png` (+ `tiles.idx`) — zoomed in (200%)
+    * `build/sm/tiles.png`    (+ `tiles.idx`) — 3x3 minimap tiles
+
+   These are automatically packaged into `micropolisj.jar` along with `tiles.rc`.
+
+4. Now you can run MicropolisJ with the new graphics:
+
+    java -jar micropolisj.jar
