@@ -6,26 +6,114 @@
 ;;;;
 ;;;; Main SDL2 application window, event loop, top menu bar, timers, zoom/pan,
 ;;;; tool drag/preview, overlays, audio, language switching, and smoke test.
+;;;;
+;;;; ==========================================================================
+;;;; GUIA DIDÁTICO DO MÓDULO (PT-BR)
+;;;; ==========================================================================
+;;;; Este arquivo implementa o controlador principal da interface gráfica SDL2
+;;;; do MicropolisCL (equivalente a `MainWindow.java` no MicropolisJ). Ele liga
+;;;; o motor de simulação headless (`micropolis-cl.engine`) à camada de recursos
+;;;; e renderização 2D (`micropolis-cl.assets`, `micropolis-cl.sdl2` e os demais
+;;;; arquivos de `micropolis-cl.gui`).
+;;;;
+;;;; Principais conceitos de Common Lisp, CLOS e SDL2 presentes neste módulo:
+;;;;
+;;;; 1. Estado centralizado com CLOS (`app-state`):
+;;;;    A classe `app-state` concentra todo o estado mutável da janela em um
+;;;;    único objeto CLOS, usando `:initarg`, `:initform`, `:accessor` e
+;;;;    anotações `:type`. Isso evita espalhar variáveis globais pela interface
+;;;;    e facilita criar instâncias limpas tanto no app interativo quanto no
+;;;;    smoke test offscreen.
+;;;;
+;;;; 2. Inversão de dependência com variável especial (`*translation-tool-hook*`):
+;;;;    O menu "Ajuda -> Ferramenta de Tradução" precisa abrir o editor definido
+;;;;    no pacote `micropolis-cl.util`, que por sua vez depende de
+;;;;    `micropolis-cl.gui`. Para evitar dependência circular entre sistemas
+;;;;    ASDF, este módulo expõe a variável especial (dinâmica)
+;;;;    `*translation-tool-hook*` inicialmente como `NIL`, e `translation-tool.lisp`
+;;;;    injeta nela a função `(lambda (window renderer res) ...)` ao ser carregado.
+;;;;
+;;;; 3. Cálculo reativo de layout (`%layout-rects`, `%clamp-scroll`,
+;;;;    `%center-map-on-tile`):
+;;;;    Em vez de armazenar retângulos fixos, `%layout-rects` recalcula toda a
+;;;;    geometria da janela (barra lateral esquerda, minimapa, paleta de
+;;;;    ferramentas, área principal do mapa e faixa inferior retrátil de
+;;;;    Gráficos/Avaliação) a partir de `(app-win-w app)`, `(app-win-h app)` e
+;;;;    das flags de visibilidade. Qualquer redimensionamento ou abertura de
+;;;;    painel se reflete imediatamente na renderização e no hit-testing.
+;;;;
+;;;; 4. Padrão Observer com closures léxicas (`%attach-city`):
+;;;;    Ao associar uma cidade à janela, `%attach-city` registra duas funções
+;;;;    anônimas (`lambda`) no motor via `add-city-listener` e
+;;;;    `add-earthquake-listener`. Como closures em Common Lisp capturam o
+;;;;    ambiente léxico (`app`), o motor notifica mensagens, sons e terremotos
+;;;;    sem conhecer absolutamente nada sobre SDL2 ou janelas.
+;;;;
+;;;; 5. Menus suspensos declarativos (`%top-menus`, `%draw-menubar`,
+;;;;    `%draw-open-dropdown`, `%execute-menu-action`):
+;;;;    A árvore de menus é reconstruída como listas puras a cada uso, já
+;;;;    traduzida no idioma ativo e com o estado atual dos marcadores booleanos
+;;;;    (dificuldade, velocidade, som, desastres, idioma, painéis abertos).
+;;;;
+;;;; 6. Zoom centrado no cursor (`%do-zoom`):
+;;;;    Ao alternar entre os tamanhos de tile 8, 16 e 32 px, o deslocamento de
+;;;;    rolagem (`scroll-x`, `scroll-y`) é reescalado proporcionalmente em torno
+;;;;    do ponto focal `(focal-x, focal-y)` (posição do mouse na roda ou centro
+;;;;    do mapa via menu/teclado), mantendo o mesmo ponto geográfico sob o cursor.
+;;;;
+;;;; 7. Arraste transacional de ferramentas (`begin-tool-stroke`, `drag-tool-to`,
+;;;;    `get-tool-preview`, `%finish-tool-stroke`):
+;;;;    Enquanto o usuário arrasta o botão esquerdo sobre o mapa, apenas um
+;;;;    objeto de traço (`active-stroke`) e sua pré-visualização (`active-preview`)
+;;;;    são atualizados. A mutação real na cidade só ocorre ao soltar o botão
+;;;;    (`apply-tool-stroke`), tratando áudio, mensagens de erro e abertura
+;;;;    adiada do diálogo de orçamento (`budget-auto-pending`).
+;;;;
+;;;; 8. Máquina de eventos SDL2 (`%process-event`, `%handle-modal-click`,
+;;;;    `%handle-main-click`):
+;;;;    Cada evento SDL2 é despachado por tipo (`quit`, `window`, `textinput`,
+;;;;    `keydown`, `mousewheel`, `mousemotion`, `mousebuttondown`,
+;;;;    `mousebuttonup`). Modais bloqueiam interações na janela principal e
+;;;;    dropdowns abertos têm prioridade no clique antes dos painéis inferiores.
+;;;;
+;;;; 9. Temporizadores cooperativos (`%tick-timers`):
+;;;;    Com base no relógio monotônico `sdl-get-ticks`, controla três cadências
+;;;;    independentes: piscamento de zonas sem energia (500 ms), tremor de
+;;;;    terremoto (75 ms × 40 passos = 3 s) e passos da simulação conforme a
+;;;;    velocidade selecionada (`speed-animation-delay` e
+;;;;    `speed-sim-steps-per-update`), pausando a simulação enquanto houver
+;;;;    diálogo modal aberto.
+;;;;
+;;;; 10. Ciclo de vida seguro com `unwind-protect` (`run-micropolis` e
+;;;;     `run-gui-smoke-test`):
+;;;;     Recursos nativos C/SDL2 (buffer de eventos, texturas/fontes/áudio,
+;;;;     renderer, janela e subsistemas TTF/IMG/SDL) não são coletados pelo
+;;;;     garbage collector do Lisp. O bloco `unwind-protect` garante sua
+;;;;     liberação em ordem inversa tanto em saídas normais quanto em exceções.
 
 (in-package #:micropolis-cl.gui)
 
 (defvar *translation-tool-hook* nil
-  "Optional hook (lambda (window renderer res)) installed by micropolis-cl/util.")
+  "Hook opcional (lambda (window renderer res)) instalado por `micropolis-cl.util'.
+Implementa inversão de dependência: permite que o menu Ajuda -> Ferramenta de
+Tradução abra o editor de traduções sem criar dependência circular entre
+`micropolis-cl.gui' e `micropolis-cl.util'.")
 
 (defclass app-state ()
-  ((window   :initarg :window   :accessor app-window)
+  (;; Recursos gráficos e estado da janela SDL2
+   (window   :initarg :window   :accessor app-window)
    (renderer :initarg :renderer :accessor app-renderer)
    (res      :initarg :res      :accessor app-res)
    (win-w    :initform 1280 :accessor app-win-w :type fixnum)
    (win-h    :initform 820  :accessor app-win-h :type fixnum)
    (running  :initform t    :accessor app-running :type boolean)
 
-   ;; Engine & file state
+   ;; Estado do motor da cidade, arquivo atual e áudio
    (city         :initarg :city :accessor app-city)
    (current-file :initform nil  :accessor app-current-file)
    (do-sounds    :initform t    :accessor app-do-sounds :type boolean)
 
-   ;; Map view state
+   ;; Estado de visualização do mapa, camadas e temporizadores
    (tile-size    :initform 16   :accessor app-tile-size :type fixnum)
    (scroll-x     :initform 300  :accessor app-scroll-x  :type fixnum)
    (scroll-y     :initform 200  :accessor app-scroll-y  :type fixnum)
@@ -36,7 +124,7 @@
    (shake-step   :initform 0    :accessor app-shake-step :type fixnum)
    (last-shake-ms :initform 0   :accessor app-last-shake-ms)
 
-   ;; Tool interaction
+   ;; Estado de interação com ferramentas, pan e arraste no minimapa
    (current-tool :initform :bulldozer :accessor app-current-tool :type keyword)
    (active-stroke :initform nil :accessor app-active-stroke)
    (active-preview :initform nil :accessor app-active-preview)
@@ -47,13 +135,13 @@
    (pan-last-y   :initform 0   :accessor app-pan-last-y :type fixnum)
    (minimap-dragging :initform nil :accessor app-minimap-dragging :type boolean)
 
-   ;; Mouse position & menus
+   ;; Posição atual do ponteiro do mouse e menus suspensos abertos
    (mouse-x      :initform 0   :accessor app-mouse-x :type fixnum)
    (mouse-y      :initform 0   :accessor app-mouse-y :type fixnum)
    (open-menu    :initform nil :accessor app-open-menu)
    (open-overlay-menu :initform nil :accessor app-open-overlay-menu)
 
-   ;; Panels & Messages
+   ;; Painéis laterais/inferiores, histórico de mensagens e notificações
    (messages     :initform nil :accessor app-messages :type list)
    (notification :initform nil :accessor app-notification)
    (show-graphs  :initform nil :accessor app-show-graphs :type boolean)
@@ -61,7 +149,7 @@
    (graph-120    :initform nil :accessor app-graph-120 :type boolean)
    (graph-series :initform '(:res :com :ind :money :crime :pollution) :accessor app-graph-series)
 
-   ;; Active modal (:new-city, :budget, :file, :about, or NIL)
+   ;; Diálogo modal ativo (:new-city, :budget, :file, :about ou NIL) e estado do orçamento
    (modal        :initform nil :accessor app-modal)
    (budget-auto-pending :initform nil :accessor app-budget-auto-pending :type boolean)
    (budget-saved-speed :initform :normal :accessor app-budget-saved-speed :type keyword)
@@ -71,28 +159,40 @@
    (budget-orig-fire :initform 1.0d0 :accessor app-budget-orig-fire :type double-float)
    (budget-orig-police :initform 1.0d0 :accessor app-budget-orig-police :type double-float)
 
-   ;; NewCityDialog state
+   ;; Estado do diálogo de Nova Cidade (pilhas de histórico de mapas e dificuldade)
    (nc-preview-city :initform nil :accessor app-nc-preview-city)
    (nc-prev-stack   :initform nil :accessor app-nc-prev-stack :type list)
    (nc-next-stack   :initform nil :accessor app-nc-next-stack :type list)
    (nc-level        :initform 0   :accessor app-nc-level :type fixnum)
    (nc-is-startup   :initform nil :accessor app-nc-is-startup :type boolean)
 
-   ;; FileDialog state
+   ;; Estado do diálogo de Abrir/Salvar Arquivo .cty
    (file-mode    :initform :load :accessor app-file-mode :type keyword)
    (file-text    :initform "city.cty" :accessor app-file-text :type string)
    (file-list    :initform nil :accessor app-file-list :type list)
-   (file-sel-idx :initform nil :accessor app-file-sel-idx)))
+   (file-sel-idx :initform nil :accessor app-file-sel-idx))
+  (:documentation "Estado central da aplicação desktop SDL2 do MicropolisCL.
+Reúne referências à janela, renderer, recursos gráficos, instância da cidade,
+câmera do mapa (zoom e scroll), temporizadores de simulação/piscamento/terremoto,
+ferramenta selecionada, traço transacional ativo, painéis retráteis e estado dos
+quatro diálogos modais (:new-city, :budget, :file e :about)."))
 
 ;;; ============================================================================
-;;; Layout geometry calculations
+;;; Cálculos de geometria e layout reativo
 ;;; ============================================================================
 
-(defconstant +menubar-h+ 26)
-(defconstant +left-w+ 376)
-(defconstant +toolbar-w+ 132)
+(defconstant +menubar-h+ 26
+  "Altura fixa em pixels da barra de menus superior.")
+(defconstant +left-w+ 376
+  "Largura fixa em pixels da barra lateral esquerda (demanda, status, minimapa e mensagens).")
+(defconstant +toolbar-w+ 132
+  "Largura fixa em pixels da paleta vertical de ferramentas.")
 
 (defun %layout-rects (app)
+  "Calcula reativamente os retângulos (`ui-rect') e coordenadas dos painéis da janela.
+Retorna uma plist com as chaves `:left', `:minimap', `:toolbar', `:map',
+`:bottom-y', `:bottom-x' e `:bottom-w', ajustando a altura disponível do mapa
+conforme os painéis inferiores de Gráficos e Avaliação estejam abertos."
   (let* ((ww (app-win-w app))
          (wh (app-win-h app))
          (content-y +menubar-h+)
@@ -114,6 +214,9 @@
           :bottom-w (- ww +left-w+))))
 
 (defun %clamp-scroll (app)
+  "Restringe `app-scroll-x' e `app-scroll-y' aos limites válidos do mapa em pixels.
+Evita que a câmera ultrapasse as bordas da cidade após pan, zoom ou
+redimensionamento da janela."
   (let* ((rects (%layout-rects app))
          (mr (getf rects :map))
          (ts (app-tile-size app))
@@ -124,6 +227,8 @@
           (app-scroll-y app) (max 0 (min max-y (app-scroll-y app))))))
 
 (defun %center-map-on-tile (app tx ty)
+  "Centraliza a área visível do mapa principal sobre a coordenada de tile (TX, TY)
+e aplica `%clamp-scroll' para respeitar as bordas da cidade."
   (let* ((rects (%layout-rects app))
          (mr (getf rects :map))
          (ts (app-tile-size app)))
@@ -132,15 +237,19 @@
     (%clamp-scroll app)))
 
 ;;; ============================================================================
-;;; Engine listeners & city attachment
+;;; Listeners (Observer) do motor e vínculo de cidade
 ;;; ============================================================================
 
 (defun %attach-city (app new-city)
+  "Associa NEW-CITY à aplicação APP, limpa traços/mensagens antigos e registra
+closures Observer para eventos de cidade (mensagens e áudio) e terremotos.
+Ao final, calcula o centro de massa da cidade e centraliza a câmera sobre ele."
   (setf (app-city app) new-city
         (app-active-stroke app) nil
         (app-active-preview app) nil
         (app-messages app) nil
         (app-notification app) nil)
+  ;; Closure léxica que captura APP para receber eventos :city-message e :city-sound do motor
   (add-city-listener new-city
                      (lambda (ev &rest args)
                        (case ev
@@ -150,6 +259,7 @@
                                  (key (keyword->java-enum-name msg))
                                  (short (city-msg-str key key)))
                             (push short (app-messages app))
+                            ;; Mantém histórico limitado às 60 mensagens mais recentes
                             (when (> (length (app-messages app)) 60)
                               (setf (app-messages app) (subseq (app-messages app) 0 60)))
                             (when (message-use-notification-pane-p msg)
@@ -163,6 +273,7 @@
                          (:city-sound
                           (let ((snd (first args)))
                             (play-city-sound (app-res app) snd (app-do-sounds app)))))))
+  ;; Closure léxica para disparar o efeito visual de tremor ao receber evento de terremoto
   (add-earthquake-listener new-city
                            (lambda ()
                              (setf (app-shake-step app) 1
@@ -172,16 +283,20 @@
   new-city)
 
 (defun %update-window-title (app)
+  "Atualiza o título da janela SDL2 exibindo o nome do arquivo `.cty' aberto, se houver."
   (let ((title (if (app-current-file app)
                    (format nil "~A - MicropolisCL" (file-namestring (app-current-file app)))
                    "MicropolisCL")))
     (sdl-set-window-title (app-window app) title)))
 
 ;;; ============================================================================
-;;; Modal launchers
+;;; Abertura e fechamento de diálogos modais
 ;;; ============================================================================
 
 (defun %open-new-city-dialog (app &optional (is-startup nil))
+  "Abre o diálogo modal de geração de Nova Cidade com um mapa inicial de prévia.
+Quando IS-STARTUP é verdadeiro, o botão de saída encerra a aplicação em vez de
+apenas fechar o modal."
   (let ((nc (make-city)))
     (generate-new-city nc)
     (setf (app-nc-preview-city app) nc
@@ -193,6 +308,8 @@
           (app-open-menu app) nil)))
 
 (defun %open-budget-dialog (app)
+  "Abre o diálogo modal de Orçamento, salvando uma cópia dos percentuais e imposto
+originais para permitir a ação de restauração (Reset)."
   (let ((city (app-city app)))
     (setf (app-budget-orig-tax app) (city-tax city)
           (app-budget-orig-road app) (city-road-percent city)
@@ -203,6 +320,8 @@
           (app-open-menu app) nil)))
 
 (defun %open-file-dialog (app mode)
+  "Abre o diálogo modal de arquivos `.cty' em MODE (`:load' ou `:save'), lista os
+arquivos do diretório corrente ordenados por nome e ativa `SDL_TEXTINPUT'."
   (let* ((cwd (uiop:getcwd))
          (files (sort (directory (merge-pathnames "*.cty" cwd))
                       #'string< :key #'file-namestring)))
@@ -217,14 +336,18 @@
     (sdl-start-text-input)))
 
 (defun %close-file-dialog (app)
+  "Desativa o modo de entrada de texto SDL2 e fecha o diálogo modal de arquivos."
   (sdl-stop-text-input)
   (setf (app-modal app) nil))
 
 ;;; ============================================================================
-;;; Menu definitions (matching MainWindow.makeMenu)
+;;; Definições de menus suspensos (equivalente a MainWindow.makeMenu)
 ;;; ============================================================================
 
 (defun %top-menus (app)
+  "Constrói a estrutura declarativa dos menus superiores já localizados.
+Cada entrada tem o formato `(menu-id rotulo ((item-id texto marcado-p) ...))',
+refletindo em tempo real as configurações da cidade, idioma e painéis abertos."
   (let ((city (app-city app)))
     (list
      (list :game (gui-str "menu.game" "Game")
@@ -271,6 +394,10 @@
                  (list :about     (gui-str "menu.help.about" "About MicropolisCL")                    nil))))))
 
 (defun %do-zoom (app dir &optional focal-x focal-y)
+  "Altera o nível de zoom do mapa (8, 16 ou 32 px/tile) conforme o sinal de DIR.
+Preserva o ponto focal em tela (FOCAL-X, FOCAL-Y) — tipicamente a posição do
+cursor na roda do mouse, ou o centro da viewport quando omitido — ajustando
+`scroll-x' e `scroll-y' proporcionalmente à razão de escala."
   (let* ((old-ts (app-tile-size app))
          (new-ts (cond ((and (> dir 0) (< old-ts 32)) (* old-ts 2))
                        ((and (< dir 0) (> old-ts 8))  (truncate old-ts 2))
@@ -287,6 +414,8 @@
         (%clamp-scroll app)))))
 
 (defun %do-query-tool (app tx ty)
+  "Executa a ferramenta de consulta (Query) no tile (TX, TY) e exibe o resultado
+`ZoneStatus' no painel de notificações da barra lateral."
   (let ((city (app-city app)))
     (when (test-bounds city tx ty)
       (let ((zs (query-zone-status city tx ty)))
@@ -297,6 +426,9 @@
                     :zone-status zs))))))
 
 (defun %execute-menu-action (app menu-id item-id)
+  "Despacha a ação escolhida em um item dos menus superiores (MENU-ID, ITEM-ID).
+Cobre operações de arquivo, opções de jogo, troca de idioma em tempo real,
+disparo de desastres, velocidade, janelas auxiliares e ferramenta de tradução."
   (let ((city (app-city app)))
     (setf (app-open-menu app) nil)
     (ecase menu-id
@@ -354,10 +486,11 @@
          (:about (setf (app-modal app) :about)))))))
 
 ;;; ============================================================================
-;;; Rendering
+;;; Renderização da interface principal, menus e diálogos modais
 ;;; ============================================================================
 
 (defun %draw-menubar (app)
+  "Renderiza a barra de menus superior com destaque visual de hover e menu ativo."
   (let* ((res (app-res app))
          (ren (app-renderer app))
          (menus (%top-menus app))
@@ -378,6 +511,8 @@
         (incf cx (+ bw 2))))))
 
 (defun %draw-open-dropdown (app)
+  "Desenha o menu suspenso atualmente aberto (barra superior ou seletor de
+Zonas/Overlays do minimapa) sobre o conteúdo principal da janela."
   (when (app-open-menu app)
     (let* ((res (app-res app))
            (ren (app-renderer app))
@@ -404,7 +539,7 @@
                           (draw-text res "*" (+ cx 8) (+ iy 4) :size 12 :r 120 :g 240 :b 140))
                         (draw-text res (second item) (+ cx 22) (+ iy 4) :size 12 :r 238 :g 242 :b 248)))))
           (incf cx (+ bw 2))))))
-  ;; Minimap zone/overlay selector dropdown
+  ;; Menu suspenso de seleção de Zonas/Overlays do minimapa
   (when (app-open-overlay-menu app)
     (let* ((res (app-res app))
            (ren (app-renderer app))
@@ -431,6 +566,9 @@
                 (draw-text res lbl (+ dx 18) (+ iy 3) :size 11 :r 238 :g 242 :b 248))))))
 
 (defun render-app (app)
+  "Desenha um quadro completo da aplicação SDL2 em ordem de profundidade (painter's algorithm):
+barra lateral, minimapa, mensagens/notificações, paleta de ferramentas, mapa
+principal com cursor/prévia, painéis inferiores, menus suspensos e modais."
   (let* ((ren (app-renderer app))
          (res (app-res app))
          (city (app-city app))
@@ -445,14 +583,14 @@
     (sdl-set-render-draw-color ren 34 38 44 255)
     (sdl-render-clear ren)
 
-    ;; Left sidebar background
+    ;; Fundo da barra lateral esquerda
     (draw-bevel-box ren (ui-rect-x lr) (ui-rect-y lr) (ui-rect-w lr) (ui-rect-h lr)
                     :bg-r 42 :bg-g 46 :bg-b 54)
-    ;; Demand indicator + Date/Funds/Pop status box
+    ;; Indicador de demanda R/C/I e caixa de status (data, fundos e população)
     (draw-demand-indicator res city 10 (+ +menubar-h+ 8))
     (draw-status-box res city 60 (+ +menubar-h+ 4) 308 60)
 
-    ;; Minimap header buttons (Zones / Overlays + legend icon)
+    ;; Botões de cabeçalho do minimapa (Zonas / Overlays + ícone de legenda)
     (let ((my0 (+ +menubar-h+ 66)))
       (draw-button res 8 my0 74 20 (gui-str "menu.zones" "Zones")
                    :active (eq (app-open-overlay-menu app) :zones)
@@ -473,14 +611,14 @@
                                 (- 368 (cached-tex-w ltex)) (+ my0 2)
                                 (cached-tex-w ltex) (min 18 (cached-tex-h ltex))))))
 
-    ;; Minimap (OverlayMapView)
+    ;; Minimapa (OverlayMapView) com retângulo da viewport atual
     (draw-bevel-box ren (- (ui-rect-x mmr) 2) (- (ui-rect-y mmr) 2) 364 304 :bg-r 0 :bg-g 0 :bg-b 0 :sunken t)
     (draw-overlay-map res city (ui-rect-x mmr) (ui-rect-y mmr) (app-map-state app)
                       :view-rect (make-city-rect (app-scroll-x app) (app-scroll-y app)
                                                  (ui-rect-w mr) (ui-rect-h mr))
                       :tile-size (app-tile-size app))
 
-    ;; Messages pane & Notification pane below minimap
+    ;; Painel de mensagens e painel de notificação abaixo do minimapa
     (let* ((msg-y (+ (ui-rect-y mmr) 308))
            (notif-h (if (app-notification app) 152 0))
            (msg-h (max 60 (- (app-win-h app) msg-y notif-h 10))))
@@ -489,11 +627,11 @@
         (draw-notification-pane res city 8 (+ msg-y msg-h 4) 360 (- notif-h 4)
                                 (app-notification app) mx my)))
 
-    ;; Vertical tool palette
+    ;; Paleta vertical de ferramentas
     (draw-toolbar res (ui-rect-x tr) (ui-rect-y tr) (ui-rect-w tr) (ui-rect-h tr)
                   (app-current-tool app) mx my)
 
-    ;; Main map area + tool cursor
+    ;; Área principal do mapa + cursor/pré-visualização da ferramenta
     (let ((cursor-rect
             (cond
               ((app-active-stroke app) (tool-stroke-bounds (app-active-stroke app)))
@@ -512,7 +650,7 @@
                      :cursor-rect cursor-rect
                      :cursor-tool (app-current-tool app)))
 
-    ;; Bottom collapsible panes (Graphs & Evaluation)
+    ;; Painéis inferiores retráteis (Gráficos e Avaliação)
     (let ((by (getf rects :bottom-y))
           (bx (getf rects :bottom-x))
           (bw (getf rects :bottom-w)))
@@ -522,11 +660,11 @@
       (when (app-show-eval app)
         (draw-evaluation-pane res city bx by bw 186 mx my)))
 
-    ;; Top menu bar & dropdowns
+    ;; Barra de menus superior e dropdowns abertos
     (%draw-menubar app)
     (%draw-open-dropdown app)
 
-    ;; Modal dialogs (always on top)
+    ;; Diálogos modais (sempre renderizados na camada mais alta)
     (case (app-modal app)
       (:new-city
        (draw-new-city-dialog res (app-nc-preview-city app) (app-win-w app) (app-win-h app)
@@ -545,10 +683,13 @@
     (sdl-render-present ren)))
 
 ;;; ============================================================================
-;;; Event Handling
+;;; Tratamento de eventos SDL2 (cliques, teclado, mouse e ferramentas)
 ;;; ============================================================================
 
 (defun %handle-modal-click (app mx my)
+  "Processa cliques do botão esquerdo quando há um diálogo modal ativo
+(`:about', `:new-city', `:budget' ou `:file'), executando hit-testing nos
+botões, seletores de dificuldade, sliders e lista de arquivos."
   (let ((ww (app-win-w app))
         (wh (app-win-h app)))
     (ecase (app-modal app)
@@ -561,15 +702,15 @@
               (dx (truncate (- ww dw) 2))
               (dy (truncate (- wh dh) 2))
               (by (+ dy dh -42)))
-         ;; Difficulty radios
+         ;; Seletores de dificuldade (Fácil / Médio / Difícil)
          (dotimes (lvl 3)
            (when (point-in-rect-p mx my (+ dx 392) (+ dy 74 (* lvl 32)) 155 24)
              (setf (app-nc-level app) lvl)))
-         ;; Previous Map
+         ;; Mapa anterior (desempilha de nc-prev-stack)
          (when (and (app-nc-prev-stack app) (point-in-rect-p mx my (+ dx 16) by 100 28))
            (push (app-nc-preview-city app) (app-nc-next-stack app))
            (setf (app-nc-preview-city app) (pop (app-nc-prev-stack app))))
-         ;; Play This Map
+         ;; Jogar neste mapa
          (when (point-in-rect-p mx my (+ dx 124) by 112 28)
            (let ((nc (app-nc-preview-city app)))
              (set-game-level nc (app-nc-level app))
@@ -578,7 +719,7 @@
                    (app-modal app) nil)
              (%attach-city app nc)
              (%update-window-title app)))
-         ;; Next Map
+         ;; Próximo mapa (reaproveita nc-next-stack ou gera nova cidade)
          (when (point-in-rect-p mx my (+ dx 244) by 96 28)
            (push (app-nc-preview-city app) (app-nc-prev-stack app))
            (if (app-nc-next-stack app)
@@ -586,10 +727,10 @@
                (let ((nc (make-city)))
                  (generate-new-city nc)
                  (setf (app-nc-preview-city app) nc))))
-         ;; Load City
+         ;; Carregar cidade existente
          (when (point-in-rect-p mx my (+ dx 348) by 96 28)
            (%open-file-dialog app :load))
-         ;; Cancel / Quit
+         ;; Cancelar ou Sair (se aberto na inicialização)
          (when (point-in-rect-p mx my (+ dx 452) by 92 28)
            (if (app-nc-is-startup app)
                (setf (app-running app) nil)
@@ -599,12 +740,12 @@
               (dx (truncate (- ww dw) 2))
               (dy (truncate (- wh dh) 2))
               (city (app-city app)))
-         ;; Tax - / +
+         ;; Botões - / + da alíquota de imposto (0% a 20%)
          (when (point-in-rect-p mx my (+ dx 170) (+ dy 42) 26 24)
            (setf (city-tax city) (max 0 (1- (city-tax city)))))
          (when (point-in-rect-p mx my (+ dx 248) (+ dy 42) 26 24)
            (setf (city-tax city) (min 20 (1+ (city-tax city)))))
-         ;; Sliders (road, fire, police)
+         ;; Sliders de financiamento (estradas, bombeiros e polícia)
          (when (point-in-rect-p mx my (+ dx 130) (+ dy 84) 140 22)
            (setf (app-budget-dragging-slider app) :road
                  (city-road-percent city) (/ (slider-value-from-mouse mx (+ dx 130) 140 0 100) 100.0d0)))
@@ -614,38 +755,40 @@
          (when (point-in-rect-p mx my (+ dx 130) (+ dy 152) 140 22)
            (setf (app-budget-dragging-slider app) :police
                  (city-police-percent city) (/ (slider-value-from-mouse mx (+ dx 130) 140 0 100) 100.0d0)))
-         ;; Checkboxes
+         ;; Caixas de seleção (Orçamento Automático e Pausar Jogo)
          (when (point-in-rect-p mx my (+ dx 16) (+ dy 298) 170 20)
            (toggle-auto-budget city))
          (when (point-in-rect-p mx my (+ dx 210) (+ dy 298) 170 20)
            (set-speed city (if (eq (city-sim-speed city) :paused) :normal :paused)))
-         ;; Reset
+         ;; Restaurar valores originais (Reset)
          (when (point-in-rect-p mx my (+ dx dw -210) (+ dy dh -40) 92 28)
            (setf (city-tax city) (app-budget-orig-tax app)
                  (city-road-percent city) (app-budget-orig-road app)
                  (city-fire-percent city) (app-budget-orig-fire app)
                  (city-police-percent city) (app-budget-orig-police app)))
-         ;; Continue
+         ;; Continuar (fecha o diálogo mantendo as alterações)
          (when (point-in-rect-p mx my (+ dx dw -108) (+ dy dh -40) 92 28)
            (setf (app-modal app) nil))))
       (:file
        (let* ((dw 520) (dh 360)
               (dx (truncate (- ww dw) 2))
               (dy (truncate (- wh dh) 2)))
-         ;; File list click
+         ;; Clique em item da lista de arquivos `.cty'
          (loop for f in (app-file-list app)
                for idx from 0 below 9 do
                  (when (point-in-rect-p mx my (+ dx 18) (+ dy 46 (* idx 22)) (- dw 36) 20)
                    (setf (app-file-sel-idx app) idx
                          (app-file-text app) (file-namestring f))))
-         ;; Cancel
+         ;; Botão Cancelar
          (when (point-in-rect-p mx my (+ dx dw -204) (+ dy dh -42) 90 28)
            (%close-file-dialog app))
-         ;; Confirm Open/Save
+         ;; Botão Confirmar (Abrir ou Salvar)
          (when (point-in-rect-p mx my (+ dx dw -106) (+ dy dh -42) 90 28)
            (%confirm-file-dialog app)))))))
 
 (defun %confirm-file-dialog (app)
+  "Executa a operação de leitura (`:load') ou gravação (`:save') do diálogo de
+arquivos `.cty', normalizando a extensão e tratando erros de E/S via `handler-case'."
   (let* ((raw (string-trim '(#\Space #\Tab) (app-file-text app)))
          (fname (if (uiop:string-suffix-p raw ".cty") raw (concatenate 'string raw ".cty")))
          (path (merge-pathnames fname (uiop:getcwd))))
@@ -668,7 +811,10 @@
         (%close-file-dialog app)))))
 
 (defun %handle-main-click (app button mx my)
-  ;; 1. Open top dropdown menu hit?
+  "Processa cliques do mouse na janela principal (sem modal aberto), respeitando
+a ordem de prioridade: dropdowns abertos, barra de menus, controles do minimapa,
+minimapa, notificação, paleta de ferramentas, painéis inferiores e mapa principal."
+  ;; 1. Clique em item de menu superior suspenso já aberto?
   (when (app-open-menu app)
     (let ((cx 6))
       (dolist (m (%top-menus app))
@@ -685,7 +831,7 @@
           (incf cx (+ bw 2)))))
     (setf (app-open-menu app) nil))
 
-  ;; 2. Open overlay dropdown hit?
+  ;; 2. Clique em item do menu suspenso de Zonas/Overlays do minimapa?
   (when (app-open-overlay-menu app)
     (let* ((items (if (eq (app-open-overlay-menu app) :zones)
                       '(:all :residential :commercial :industrial :transport)
@@ -701,7 +847,7 @@
                 (return-from %handle-main-click))))
     (setf (app-open-overlay-menu app) nil))
 
-  ;; 3. Top menubar hit?
+  ;; 3. Clique na barra de menus superior?
   (when (< my +menubar-h+)
     (let ((cx 6))
       (dolist (m (%top-menus app))
@@ -717,7 +863,7 @@
          (mmr (getf rects :minimap))
          (tr (getf rects :toolbar))
          (mr (getf rects :map)))
-    ;; 4. Minimap Zones / Overlays buttons
+    ;; 4. Botões Zonas / Overlays acima do minimapa
     (let ((my0 (+ +menubar-h+ 66)))
       (when (point-in-rect-p mx my 8 my0 74 20)
         (setf (app-open-overlay-menu app) :zones)
@@ -726,14 +872,14 @@
         (setf (app-open-overlay-menu app) :overlays)
         (return-from %handle-main-click)))
 
-    ;; 5. Minimap click -> center viewport
+    ;; 5. Clique no minimapa -> centraliza a câmera e inicia arraste
     (when (point-in-rect-p mx my (ui-rect-x mmr) (ui-rect-y mmr) (ui-rect-w mmr) (ui-rect-h mmr))
       (setf (app-minimap-dragging app) t)
       (%center-map-on-tile app (truncate (- mx (ui-rect-x mmr)) 3)
                                (truncate (- my (ui-rect-y mmr)) 3))
       (return-from %handle-main-click))
 
-    ;; 6. Notification Dismiss button
+    ;; 6. Botão de fechar (Dismiss) do painel de notificação
     (when (app-notification app)
       (let* ((msg-y (+ (ui-rect-y mmr) 308))
              (msg-h (max 60 (- (app-win-h app) msg-y 152 10)))
@@ -742,7 +888,7 @@
           (setf (app-notification app) nil)
           (return-from %handle-main-click))))
 
-    ;; 7. Toolbar buttons
+    ;; 7. Botões da paleta vertical de ferramentas
     (when (point-in-rect-p mx my (ui-rect-x tr) (ui-rect-y tr) (ui-rect-w tr) (ui-rect-h tr))
       (dolist (item (compute-toolbar-buttons (ui-rect-x tr) (ui-rect-y tr) (ui-rect-w tr)))
         (destructuring-bind (tool bx by bw bh) item
@@ -751,7 +897,7 @@
             (return-from %handle-main-click))))
       (return-from %handle-main-click))
 
-    ;; 8. Bottom Graphs / Evaluation panels
+    ;; 8. Controles dos painéis inferiores de Gráficos e Avaliação
     (let ((by (getf rects :bottom-y))
           (bx (getf rects :bottom-x))
           (bw (getf rects :bottom-w)))
@@ -781,19 +927,19 @@
           (setf (app-show-eval app) nil)
           (return-from %handle-main-click))))
 
-    ;; 9. Main map click (Left = tool stroke/query, Middle = pan, Right = query)
+    ;; 9. Clique no mapa principal (Esquerdo = ferramenta/consulta, Meio = pan, Direito = consulta)
     (when (point-in-rect-p mx my (ui-rect-x mr) (ui-rect-y mr) (ui-rect-w mr) (ui-rect-h mr))
       (let* ((ts (app-tile-size app))
              (tx (truncate (+ (- mx (ui-rect-x mr)) (app-scroll-x app)) ts))
              (ty (truncate (+ (- my (ui-rect-y mr)) (app-scroll-y app)) ts)))
         (cond
-          ((= button 2) ; Middle button pan
+          ((= button 2) ; Botão do meio: inicia pan da câmera
            (setf (app-panning app) t
                  (app-pan-last-x app) mx
                  (app-pan-last-y app) my))
-          ((= button 3) ; Right button query
+          ((= button 3) ; Botão direito: consulta rápida de zona
            (%do-query-tool app tx ty))
-          ((= button 1) ; Left button tool
+          ((= button 1) ; Botão esquerdo: inicia traço transacional ou consulta
            (if (eq (app-current-tool app) :query)
                (%do-query-tool app tx ty)
                (let ((st (begin-tool-stroke (app-city app) (app-current-tool app) tx ty)))
@@ -801,6 +947,10 @@
                        (app-active-preview app) (get-tool-preview st))))))))))
 
 (defun %finish-tool-stroke (app)
+  "Conclui (comita) o traço transacional ativo ao soltar o botão esquerdo do mouse.
+Aplica as alterações na cidade via `apply-tool-stroke', dispara o efeito sonoro
+e eventual mensagem de erro (`:uh-oh' ou `:insufficient-funds') e abre o diálogo
+de orçamento caso ele estivesse pendente durante o arraste."
   (when (app-active-stroke app)
     (let* ((st (app-active-stroke app))
            (tool (tool-stroke-tool st))
@@ -822,6 +972,9 @@
         (%open-budget-dialog app)))))
 
 (defun %process-event (app ev)
+  "Máquina de estados de eventos SDL2: traduz cada evento bruto EV (fechamento,
+redimensionamento, entrada de texto, teclado, roda do mouse, movimento e botões)
+em atualizações do estado de APP e ações do motor."
   (let ((etype (event-type ev)))
     (cond
       ((= etype +sdl-event-quit+)
@@ -881,7 +1034,7 @@
        (let ((mx (event-motion-x ev))
              (my (event-motion-y ev)))
          (setf (app-mouse-x app) mx (app-mouse-y app) my)
-         ;; Budget slider dragging
+         ;; Arraste de sliders no diálogo de Orçamento
          (when (and (eq (app-modal app) :budget) (app-budget-dragging-slider app))
            (let* ((dx (truncate (- (app-win-w app) 480) 2))
                   (val (/ (slider-value-from-mouse mx (+ dx 130) 140 0 100) 100.0d0))
@@ -890,18 +1043,18 @@
                (:road   (setf (city-road-percent city) val))
                (:fire   (setf (city-fire-percent city) val))
                (:police (setf (city-police-percent city) val)))))
-         ;; Map panning
+         ;; Pan da câmera do mapa com o botão do meio
          (when (app-panning app)
            (decf (app-scroll-x app) (- mx (app-pan-last-x app)))
            (decf (app-scroll-y app) (- my (app-pan-last-y app)))
            (setf (app-pan-last-x app) mx (app-pan-last-y app) my)
            (%clamp-scroll app))
-         ;; Minimap drag
+         ;; Arraste contínuo da viewport sobre o minimapa
          (when (app-minimap-dragging app)
            (let ((mmr (getf (%layout-rects app) :minimap)))
              (%center-map-on-tile app (truncate (- mx (ui-rect-x mmr)) 3)
                                       (truncate (- my (ui-rect-y mmr)) 3))))
-         ;; Map hover & tool drag
+         ;; Rastreamento do tile sob o cursor e arraste transacional de ferramentas
          (unless (app-modal app)
            (let ((mr (getf (%layout-rects app) :map)))
              (if (point-in-rect-p mx my (ui-rect-x mr) (ui-rect-y mr) (ui-rect-w mr) (ui-rect-h mr))
@@ -931,27 +1084,32 @@
          (when (= btn 1) (%finish-tool-stroke app)))))))
 
 ;;; ============================================================================
-;;; Simulation, Blink & Earthquake Timers
+;;; Temporizadores de simulação, piscamento e terremoto
 ;;; ============================================================================
 
 (defun %tick-timers (app)
+  "Atualiza os três temporizadores cooperativos da janela com base em `sdl-get-ticks':
+1) Piscamento a cada 500 ms dos ícones de zonas sem energia;
+2) Tremor de terremoto (75 ms por passo em `+shake-steps+' passos = ~3 s);
+3) Avanço da simulação conforme a velocidade atual, pausando durante modais e
+   adiando a abertura automática do Orçamento se houver ferramenta sendo arrastada."
   (let ((now (sdl-get-ticks))
         (city (app-city app)))
-    ;; 500ms unpowered zone blink
+    ;; Piscamento a cada 500 ms para zonas sem energia elétrica
     (when (>= (- now (app-last-blink-ms app)) 500)
       (setf (app-blink app) (not (app-blink app))
             (app-last-blink-ms app) now))
-    ;; Do not advance simulation while a modal dialog is open
+    ;; Não avança a simulação enquanto um diálogo modal estiver aberto
     (when (app-modal app)
       (setf (app-last-sim-ms app) now)
       (return-from %tick-timers))
-    ;; Earthquake shake (75ms per step x 40 steps = 3s)
+    ;; Animação de tremor de terremoto (75 ms por passo × 40 passos = 3 s)
     (when (> (app-shake-step app) 0)
       (when (>= (- now (app-last-shake-ms app)) 75)
         (setf (app-last-shake-ms app) now
               (app-shake-step app) (mod (1+ (app-shake-step app)) +shake-steps+)))
       (return-from %tick-timers))
-    ;; Simulation speed timer
+    ;; Temporizador principal da velocidade de simulação
     (let* ((spd (city-sim-speed city))
            (delay (speed-animation-delay spd))
            (steps (speed-sim-steps-per-update spd)))
@@ -966,11 +1124,16 @@
             (return)))))))
 
 ;;; ============================================================================
-;;; Public Entry Point & Headless Smoke Test
+;;; Ponto de entrada público e smoke test offscreen (headless)
 ;;; ============================================================================
 
 (defun run-micropolis (&key (startup-dialog t) (max-frames nil) (enable-audio t))
-  "Launches the MicropolisCL SDL2 desktop application."
+  "Inicia a aplicação desktop SDL2 do MicropolisCL.
+Carrega bibliotecas nativas, preferências e idioma do usuário, cria janela,
+renderer e recursos gráficos/áudio, gera uma cidade inicial e executa o loop
+principal (~60 FPS) até fechamento ou atingir MAX-FRAMES.
+Usa `unwind-protect' para garantir a liberação determinística de todos os
+recursos SDL2/IMG/TTF mesmo em caso de erro."
   (ensure-sdl2-libraries-loaded)
   (load-preferences)
   (load-language (get-pref :language "pt-BR"))
@@ -1012,6 +1175,7 @@
                       (incf frame)
                       (sdl-delay 16)))
            t)
+      ;; Limpeza garantida em ordem inversa à inicialização
       (free-sdl-event-buffer ev-buf)
       (destroy-gui-resources res)
       (sdl-destroy-renderer ren)
@@ -1021,7 +1185,11 @@
       (sdl-quit))))
 
 (defun run-gui-smoke-test ()
-  "Exercises every GUI view & modal offscreen (works under SDL_VIDEODRIVER=dummy)."
+  "Exercita offscreen todas as visões e modais da GUI (compatível com SDL_VIDEODRIVER=dummy).
+Usa renderer por software, gera uma cidade determinística e renderiza todas as
+14 camadas do minimapa, 3 níveis de zoom (8/16/32 px), painéis de Gráficos e
+Avaliação, consulta de zona e todos os 4 diálogos modais, liberando os recursos
+SDL2 de forma segura via `unwind-protect'."
   (ensure-sdl2-libraries-loaded)
   (load-language "pt-BR")
   (when (< (sdl-init (logior +sdl-init-video+ +sdl-init-timer+)) 0)
@@ -1037,7 +1205,7 @@
            (generate-some-city city 12345)
            (set-funds city 20000)
            (%attach-city app city)
-           ;; Exercise all 14 overlays, 3 zoom levels, panels, and all 4 modals
+           ;; Exercita todas as 14 camadas/overlays, 3 níveis de zoom, painéis e os 4 modais
            (dolist (ms +map-states+)
              (setf (app-map-state app) ms)
              (render-app app))
@@ -1053,6 +1221,7 @@
            (%open-file-dialog app :load)   (render-app app) (%close-file-dialog app)
            (setf (app-modal app) :about)   (render-app app)
            t)
+      ;; Limpeza garantida dos subsistemas SDL2/IMG/TTF
       (destroy-gui-resources res)
       (sdl-destroy-renderer ren)
       (sdl-destroy-window win)

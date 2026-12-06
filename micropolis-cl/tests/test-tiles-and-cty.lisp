@@ -1,16 +1,48 @@
 ;;;; Tests for tiles.rc parsing, TileConstants predicates, and .cty binary I/O.
+;;;;
+;;;; ==========================================================================
+;;;; GUIA DIDÁTICO DO MÓDULO (PT-BR)
+;;;; ==========================================================================
+;;;; Este arquivo verifica duas camadas críticas de dados do MicropolisCL:
+;;;;
+;;;; 1. Carregamento e semântica dos 960 tiles (`test-tiles-rc-loading`):
+;;;;    Valida o parser de `tiles.rc` e os predicados de `TileConstants` em
+;;;;    casos representativos do catálogo de 960 especificações:
+;;;;    - Tile 0 (`+dirt+`): terreno base incombustível e não demolível;
+;;;;    - Tile 56 (`+fire+`): comportamento `:fire`, cadeia de animação
+;;;;      (`becomes=57`) e geração de poluição (`90`);
+;;;;    - Tile 80 (estrada com tráfego leve): herança de atributos e camadas de
+;;;;      imagem a partir do tile-pai `(64)` (`bulldozable`, `overwater`,
+;;;;      `behavior=ROAD` e composição de 2 camadas visuais);
+;;;;    - Tile 244 (`+resclr+`) e 240 (`+resbase+`): zona residencial 3×3 cujo
+;;;;      tile periférico aponta para o dono `244` com deslocamento `(-1, -1)`;
+;;;;    - Tile 916 (fumaça animada da usina a carvão): peça condutora pertencente
+;;;;      a `+powerplant+` (750), animação `917`, substituição `onshutdown=747`
+;;;;      e confirmação de que não é classificada como zona industrial.
+;;;;
+;;;; 2. Persistência binária `.cty` de 27.120 bytes (`test-cty-round-trip`):
+;;;;    Valida gravação e recarga completas no formato binário clássico do
+;;;;    SimCity/Micropolis:
+;;;;    - Confirma tamanho exato em disco de `27.120` bytes (`+cty-standard-size+`);
+;;;;    - Confirma preservação de populações, válvulas R/C/I, relógio, nível,
+;;;;      impostos, velocidade, percentuais de orçamento, avaliação, históricos
+;;;;      de 240 entradas, flags de energia (`+pwrbit+`) e recontagem de usinas;
+;;;;    - Simula um arquivo legado do Mac/Amiga com cabeçalho extra de 128 bytes
+;;;;      e verifica que `load-city-file` detecta e pula o cabeçalho corretamente;
+;;;;    - Emprega `unwind-protect` para remover os arquivos temporários ao fim.
 
 (in-package #:micropolis-cl.tests)
 
+;; Valida o parser de `tiles.rc` (960 especificações), herança, zonas e predicados de tiles.
 (deftest test-tiles-rc-loading ()
   (let ((tiles (load-tiles-rc)))
     (check (= (length tiles) 960) "tiles.rc must load 960 tile specs")
-    ;; Tile 0: DIRT (noburn, description=#0)
+    ;; Tile 0: DIRT (`noburn`, descrição #0, não demolível)
     (let ((t0 (get-tile-spec +dirt+)))
       (check (not (tile-spec-can-burn t0)) "DIRT is noburn")
       (check (not (tile-spec-can-bulldoze t0)) "DIRT is not bulldozable")
       (check (= (tile-description-number +dirt+) 0) "DIRT description is #0"))
-    ;; Tile 56: FIRE (behavior=FIRE, becomes=57, pollution=90)
+    ;; Tile 56: FIRE (`behavior=FIRE`, `becomes=57`, `pollution=90`, animado)
     (let ((t56 (get-tile-spec +fire+)))
       (check (not (null t56)) "Tile 56 exists")
       (when t56
@@ -18,14 +50,14 @@
         (check (= (tile-spec-tile-number (tile-spec-anim-next t56)) 57))
         (check (= (tile-pollution-value +fire+) 90))
         (check (tile-animated-p +fire+))))
-    ;; Tile 80: light traffic road inherits (64) attributes and image!
+    ;; Tile 80: estrada com tráfego leve herda atributos e imagem base do tile (64)
     (let ((t80 (get-tile-spec 80)))
       (check (tile-spec-can-bulldoze t80) "Tile 80 inherits bulldozable from (64)")
       (check (tile-spec-over-water t80) "Tile 80 inherits overwater from (64)")
       (check (eq (tile-behavior 80) :road) "Tile 80 inherits behavior=ROAD from (64)")
       (check (= (tile-pollution-value 80) 50))
       (check (= (length (tile-spec-images t80)) 2) "Tile 80 has inherited + traffic image layers"))
-    ;; Tile 244: RESCLR (zone, 3x3 building, peripheral tiles point to owner 244)
+    ;; Tile 244: RESCLR (centro de zona 3×3; tiles periféricos apontam para o dono 244)
     (let ((t244 (get-tile-spec +resclr+))
           (t240 (get-tile-spec +resbase+)))
       (check (tile-zone-center-p +resclr+))
@@ -35,7 +67,7 @@
       (check (= (tile-spec-owner-offset-x t240) -1))
       (check (= (tile-spec-owner-offset-y t240) -1))
       (check (tile-residential-zone-any-p +resbase+)))
-    ;; Tile 916: coal plant smoke (building-part=750,1,-1, becomes=917, onshutdown=747)
+    ;; Tile 916: fumaça da usina a carvão (`building-part=750,1,-1`, `becomes=917`, `onshutdown=747`)
     (let ((t916 (get-tile-spec 916)))
       (check (tile-conductive-p 916))
       (check (= (tile-spec-tile-number (tile-spec-owner t916)) +powerplant+))
@@ -45,6 +77,7 @@
       (check (= (tile-spec-tile-number (tile-spec-on-shutdown t916)) 747))
       (check (not (tile-industrial-zone-p 916)) "Coal smoke is NOT industrial zone"))))
 
+;; Valida round-trip completo de arquivos binários `.cty' (27.120 bytes) e cabeçalho legado de 128 bytes.
 (deftest test-cty-round-trip ()
   (let* ((city (make-city))
          (tmp-path (merge-pathnames "micropolis-cl-test-roundtrip.cty"
@@ -53,7 +86,7 @@
                                      (uiop:temporary-directory))))
     (unwind-protect
          (progn
-           ;; Populate representative state
+           ;; Popula um estado representativo de cidade, históricos e mapa
            (setf (city-res-pop city) 123
                  (city-com-pop city) 45
                  (city-ind-pop city) 67
@@ -79,11 +112,11 @@
            (set-tile-raw city 50 50 +powerplant+)
 
            (save-city-file city tmp-path)
-           ;; Verify exact file size = 27120 bytes
+           ;; Confirma tamanho exato em bytes do formato `.cty' padrão (27.120 B)
            (with-open-file (in tmp-path :element-type '(unsigned-byte 8))
              (check (= (file-length in) +cty-standard-size+) "Saved .cty must be 27,120 bytes"))
 
-           ;; Reload and verify state
+           ;; Recarrega em uma nova instância e valida a fidelidade dos campos
            (let ((c2 (make-city)))
              (load-city-file c2 tmp-path)
              (check (= (city-res-pop c2) 123))
@@ -99,7 +132,7 @@
              (check (= (get-tile-raw c2 11 20) +roads+))
              (check (= (city-coal-count c2) 1)))
 
-           ;; Verify 128-byte legacy header detection
+           ;; Verifica detecção e pulo automático do cabeçalho legado de 128 bytes
            (with-open-file (in tmp-path :element-type '(unsigned-byte 8))
              (with-open-file (out tmp-path2 :direction :output :if-exists :supersede
                                             :element-type '(unsigned-byte 8))
@@ -109,5 +142,6 @@
              (load-city-file c3 tmp-path2)
              (check (= (city-time c3) 480) "128-byte legacy header skipped properly")
              (check (= (get-tile c3 50 50) +powerplant+))))
+      ;; Garante remoção dos arquivos temporários mesmo se alguma asserção falhar
       (when (probe-file tmp-path) (delete-file tmp-path))
       (when (probe-file tmp-path2) (delete-file tmp-path2)))))

@@ -4,20 +4,54 @@
 ;;;;
 ;;;; Licensed under the GNU GPLv3 with Section 7 additional terms.
 ;;;;
-;;;; Common Lisp port of MakeTiles.java: compiles graphics/tiles.rc + PNG sheets
-;;;; into vertical tiles.png atlases and tiles.idx files for 3x3 (sm), 8x8,
-;;;; 16x16, and 32x32 resolutions using SDL2_image + SDL2 surfaces.
+;;;; ==========================================================================
+;;;; Pipeline de Compilação de Atlas de Tiles (`MakeTiles`)
+;;;; ==========================================================================
+;;;;
+;;;; Porta em Common Lisp do utilitário `MakeTiles.java` do MicropolisJ:
+;;;; lê a receita `graphics/tiles.rc` e compõe as folhas de sprites PNG de
+;;;; entrada em atlas verticais (`tiles.png`) acompanhados de seus arquivos de
+;;;; índice (`tiles.idx`) nas resoluções 3x3 (`sm`), 8x8, 16x16 e 32x32.
+;;;;
+;;;; Conceitos-chave de Common Lisp / SDL2 presentes neste arquivo:
+;;;;
+;;;; 1. Composição em camadas sobre uma spritesheet vertical:
+;;;;    - Cada tile definido em `tiles.rc` pode combinar múltiplas camadas no
+;;;;      formato `"arquivo@ox,oy"` (ex.: terreno base + edifício + detalhe).
+;;;;    - O atlas final é uma única `SDL_Surface` RGBA vertical de largura
+;;;;      `tile-size` e altura `(* tile-size ntiles)`, onde o tile `i` ocupa o
+;;;;      retângulo `(0, i * tile-size, tile-size, tile-size)`.
+;;;;    - Cada camada é copiada e redimensionada proporcionalmente para o destino
+;;;;      via `sdl-blit-scaled` (`SDL_UpperBlitScaled`), preservando a
+;;;;      transparência alfa (`+sdl-blendmode-blend+`) sobre fundo preto opaco.
+;;;;
+;;;; 2. Seleção de folha dedicada vs. folha padrão (`basis-size`):
+;;;;    - `%load-source-image` procura primeiro uma versão já desenhada na
+;;;;      resolução alvo (`<nome>_<L>x<L>.png`); se não existir, utiliza a folha
+;;;;      base (`<nome>.png`) com tamanho-base `+std-tile-size+` (16 px) e escala
+;;;;      automaticamente as coordenadas `ox, oy` e a região de recorte.
+;;;;
+;;;; 3. Liberação determinística de recursos nativos com `unwind-protect`:
+;;;;    - Como superfícies SDL vivem no heap C (fora do garbage collector do SBCL),
+;;;;      `generate-tile-atlas` envolve todo o processamento em `unwind-protect`,
+;;;;      garantindo que tanto o cache de superfícies de origem quanto `out-surf`
+;;;;      sejam liberados via `sdl-free-surface` mesmo em caso de erro de I/O.
 
 (in-package #:micropolis-cl.assets)
 
-(defconstant +std-tile-size+ 16)
+(defconstant +std-tile-size+ 16
+  "Tamanho-padrão de referência de um tile em pixels (16x16) usado nas coordenadas de `tiles.rc`.")
 
 (defstruct (%source-img (:constructor make-%source-img (surface basis-size)))
+  "Entrada interna do cache de imagens-fonte: associa uma `SDL_Surface` carregada
+ao seu `basis-size` (tamanho de tile da folha, igual a `tile-size` se dedicada ou 16 se padrão)."
   surface
   (basis-size 16 :type fixnum))
 
 (defun %load-source-image (cache gdir file-name tile-size)
-  "Matches MakeTiles.loadImageReal PNG lookup order (dedicated _LxL first, then base)."
+  "Carrega (com cache) a folha PNG FILE-NAME a partir de GDIR seguindo a ordem do
+`MakeTiles.loadImageReal`: tenta primeiro `<file-name>_<L>x<L>.png` (resolução dedicada)
+e depois `<file-name>.png` (resolução padrão 16x16), ativando blending alfa na superfície."
   (or (gethash file-name cache)
       (let* ((sized-path (merge-pathnames
                           (format nil "~A_~Dx~D.png" file-name tile-size tile-size) gdir))
@@ -39,7 +73,8 @@
         entry)))
 
 (defun %parse-layer-spec (layer-str)
-  "Parses 'file@ox,oy' or 'file' -> (values file ox oy)."
+  "Interpreta uma especificação de camada de `tiles.rc` no formato `\"arquivo@ox,oy\"` ou `\"arquivo\"`,
+retornando múltiplos valores `(values nome-arquivo ox oy)` em coordenadas de referência 16x16."
   (let ((at-pos (position #\@ layer-str)))
     (if (null at-pos)
         (values layer-str 0 0)
@@ -54,7 +89,9 @@
 
 (defun generate-tile-atlas (tile-size output-dir &key (recipe-path (default-tiles-rc-path))
                                                       (gdir (graphics-dir)))
-  "Generates tiles.png (vertical strip) and tiles.idx in OUTPUT-DIR for TILE-SIZE."
+  "Compila a receita `tiles.rc` (RECIPE-PATH) e as folhas PNG em GDIR em um atlas vertical
+`tiles.png` e seu índice `tiles.idx` dentro de OUTPUT-DIR, na resolução TILE-SIZE x TILE-SIZE.
+Usa `unwind-protect` para garantir a liberação determinística de todas as superfícies SDL."
   (ensure-sdl2-libraries-loaded)
   (img-init +img-init-png+)
   (let* ((tiles (load-tiles-rc recipe-path))
@@ -66,11 +103,12 @@
              tile-size (* tile-size ntiles) (sdl-get-error)))
     (unwind-protect
          (progn
-           ;; Fill opaque black background
+           ;; Preenche toda a spritesheet de destino com fundo preto opaco (ARGB/ABGR 0xFF000000)
            (sdl-fill-rect-surface out-surf nil nil nil nil #xFF000000)
            (dotimes (i ntiles)
              (let ((spec (aref tiles i)))
                (when (and spec (tile-spec-images spec))
+                 ;; Compõe cada camada em ordem sobre o slot vertical `i` do atlas
                  (dolist (layer-str (tile-spec-images spec))
                    (multiple-value-bind (fname ox oy) (%parse-layer-spec layer-str)
                      (let* ((src (%load-source-image cache gdir fname tile-size))
@@ -91,6 +129,7 @@
                (dotimes (i ntiles)
                  (format out "~A ~D~%" (tile-spec-name (aref tiles i)) i)))
              (values png-path idx-path)))
+      ;; Cláusula de limpeza determinística: libera superfícies C mesmo em caso de exceção
       (maphash (lambda (k v)
                  (declare (ignore k))
                  (sdl-free-surface (%source-img-surface v)))
@@ -98,7 +137,7 @@
       (sdl-free-surface out-surf))))
 
 (defun build-all-tile-atlases (&optional (base-dir (built-tiles-dir)))
-  "Generates sm (3x3), 8x8, 16x16, and 32x32 tile atlases."
+  "Gera os quatro atlas de tiles exigidos pela GUI: `16x16/`, `8x8/`, `32x32/` e `sm/` (3x3)."
   (dolist (spec '((16 . "16x16/")
                   (8  . "8x8/")
                   (32 . "32x32/")
@@ -110,7 +149,8 @@
   base-dir)
 
 (defun ensure-tile-atlases-built (&optional (base-dir (built-tiles-dir)))
-  "Builds tile atlases only if any of sm/8x8/16x16/32x32 tiles.png is missing."
+  "Verifica se todos os atlas (`sm`, `8x8`, `16x16`, `32x32`) já existem em BASE-DIR e
+dispara `build-all-tile-atlases` somente se algum `tiles.png` estiver ausente."
   (let ((required '("sm/tiles.png" "8x8/tiles.png" "16x16/tiles.png" "32x32/tiles.png")))
     (unless (every (lambda (rel) (probe-file (merge-pathnames rel base-dir))) required)
       (build-all-tile-atlases base-dir)))

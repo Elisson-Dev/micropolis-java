@@ -3,21 +3,67 @@
 ;;;; Portions Copyright (C) 1989-2007 Electronic Arts Inc.
 ;;;;
 ;;;; Licensed under the GNU GPLv3 with Section 7 additional terms.
+;;;;
+;;;; ==========================================================================
+;;;; Definição do Pacote do Motor de Simulação (micropolis-cl.engine)
+;;;; ==========================================================================
+;;;;
+;;;; Papel na arquitetura:
+;;;;   Este arquivo é o primeiro componente carregado pelo subsistema
+;;;;   "micropolis-cl/engine" e define o contrato público (API exportada) de
+;;;;   todo o motor headless de simulação urbana, equivalente ao pacote Java
+;;;;   `micropolisj.engine`. Todos os arquivos seguintes em `src/engine/`
+;;;;   iniciam com `(in-package #:micropolis-cl.engine)` para declarar que seus
+;;;;   símbolos pertencem a este espaço de nomes.
+;;;;
+;;;; Conceitos de Common Lisp aplicados:
+;;;;
+;;;; 1. Pacotes (`defpackage`):
+;;;;    Em Common Lisp, pacotes são tabelas que associam strings (nomes) a
+;;;;    símbolos, isolando nomes entre módulos. Diferentemente de Java, pacotes
+;;;;    em CL não precisam espelhar a árvore de diretórios nem limitar uma
+;;;;    classe por arquivo.
+;;;;
+;;;; 2. Símbolos não internados (`#:nome`):
+;;;;    A sintaxe de leitor `#:` cria um símbolo sem pacote (uninterned symbol),
+;;;;    do qual `defpackage` utiliza apenas o nome textual (`symbol-name`).
+;;;;    Usar `#:` em vez de `:nome` (keyword) ou `'nome` evita poluir o pacote
+;;;;    `:keyword` ou o pacote corrente (`CL-USER`) com centenas de símbolos
+;;;;    desnecessários e mantém portabilidade em modos sensíveis a maiúsculas.
+;;;;
+;;;; 3. `(:use #:cl)` e `(:nicknames #:mp-engine)`:
+;;;;    - `:use #:cl` torna acessíveis sem prefixo todos os símbolos padrão do
+;;;;      ANSI Common Lisp (`defun`, `defstruct`, `loop`, `logand`, etc.).
+;;;;    - `:nicknames #:mp-engine` registra um apelido curto para facilitar
+;;;;      chamadas qualificadas na GUI, nos testes e no REPL (por exemplo,
+;;;;      `mp-engine:make-city` em vez de `micropolis-cl.engine:make-city`).
+;;;;
+;;;; 4. Encapsulamento via `(:export ...)`:
+;;;;    Apenas os símbolos listados em `:export` fazem parte da interface
+;;;;    pública (acessíveis com um dois-pontos `mp-engine:foo`). Funções
+;;;;    auxiliares internas — convencionadas com prefixo `%` (como
+;;;;    `%scramble-seed`) — permanecem privadas ao pacote.
+;;;;
+;;;; 5. Convenções idiomáticas de nomenclatura em Common Lisp:
+;;;;    - `+nome+` (*plus-earmuffs*): constantes e tabelas de consulta fixas;
+;;;;    - `*nome*` (*earmuffs*): variáveis globais especiais (`defvar`);
+;;;;    - `nome-p`: predicados que retornam valor booleano (`t` ou `nil`).
 
 (defpackage #:micropolis-cl.engine
+  (:documentation "Motor de simulação urbana headless do MicropolisCL, portado do pacote Java micropolisj.engine em ANSI Common Lisp puro, com paridade determinística bit a bit.")
   (:use #:cl)
   (:nicknames #:mp-engine)
   (:export
-   ;; Java-compatible deterministic PRNG
+   ;; PRNG determinístico compatível bit a bit com java.util.Random (java-prng.lisp)
    #:java-random #:make-java-random #:java-random-seed #:jrand-set-seed
    #:jrand-next #:jrand-next-int #:jrand-next-long #:jrand-next-double #:jrand-next-boolean
 
-   ;; Geometric types
+   ;; Tipos geométricos de valor: coordenadas, dimensões e retângulos (types.lisp)
    #:city-location #:make-city-location #:city-location-x #:city-location-y #:city-location-equal
    #:city-dimension #:make-city-dimension #:city-dimension-width #:city-dimension-height #:city-dimension-equal
    #:city-rect #:make-city-rect #:city-rect-x #:city-rect-y #:city-rect-width #:city-rect-height #:city-rect-equal
 
-   ;; Enumerations & metadata tables
+   ;; Enumerações baseadas em keywords e tabelas de metadados (types.lisp)
    #:+speeds+ #:speed-animation-delay #:speed-sim-steps-per-update #:speed-ordinal #:ordinal-to-speed
    #:+map-states+ #:+disasters+
    #:+min-game-level+ #:+max-game-level+ #:game-level-valid-p #:game-level-starting-funds
@@ -27,7 +73,7 @@
    #:+tool-results+ #:+city-problems+
    #:+micropolis-messages+ #:message-use-notification-pane-p
 
-   ;; DTOs & Financial structures
+   ;; DTOs (Data Transfer Objects) e estruturas financeiras/históricas (types.lisp)
    #:zone-status #:make-zone-status #:zone-status-building #:zone-status-pop-density
    #:zone-status-land-value #:zone-status-crime-level #:zone-status-pollution #:zone-status-growth-rate
    #:budget-numbers #:make-budget-numbers #:budget-numbers-tax-rate #:budget-numbers-tax-income
@@ -43,7 +89,7 @@
    #:city-history-ind #:city-history-money #:city-history-pollution #:city-history-crime
    #:city-history-res-max #:city-history-com-max #:city-history-ind-max
 
-   ;; Properties reader & TileSpec repository
+   ;; Leitor de arquivos .properties e repositório orientado a dados TileSpec (tile-spec.lisp)
    #:read-properties-file
    #:building-info #:make-building-info #:building-info-width #:building-info-height #:building-info-members
    #:tile-spec #:tile-spec-tile-number #:tile-spec-name #:tile-spec-anim-next
@@ -56,7 +102,7 @@
    #:generate-tile-names #:*tiles* #:*tiles-by-name*
    #:default-tiles-rc-path #:load-tiles-rc #:ensure-tiles-loaded #:get-tile-spec #:find-tile-spec
 
-   ;; Tile constants, masks, tables, and predicates
+   ;; Constantes de IDs de tiles, máscaras de bits, tabelas de conexão e predicados (tile-constants.lisp)
    #:+clear+ #:+dirt+ #:+river+ #:+redge+ #:+channel+ #:+rivedge+
    #:+firstrivedge+ #:+lastrivedge+ #:+treebase+ #:+woods-low+ #:+woods+ #:+woods-high+
    #:+woods2+ #:+woods5+ #:+rubble+ #:+lastrubble+ #:+flood+ #:+lastflood+ #:+radtile+ #:+fire+
@@ -94,7 +140,7 @@
    #:tile-residential-clear-p #:tile-residential-zone-p #:tile-residential-zone-any-p
    #:tile-zone-any-p #:residential-zone-pop #:commercial-zone-pop #:industrial-zone-pop
 
-   ;; City state, evaluation state, accessors, and observer protocol
+   ;; Estado central da cidade, avaliação, acessores e protocolo Observer (city-state.lisp)
    #:+default-width+ #:+default-height+ #:+census-rate+ #:+tax-freq+ #:+valve-rate+
    #:city-eval #:eval-city-yes #:eval-city-no #:eval-city-ass-value #:eval-city-class
    #:eval-city-pop #:eval-delta-city-pop #:eval-city-score #:eval-delta-city-score
@@ -137,14 +183,14 @@
    #:set-funds #:spend-funds #:set-game-level #:set-speed
    #:check-power-map
 
-   ;; .cty binary serialization
+   ;; Serialização binária do formato clássico .cty (cty-io.lisp)
    #:+cty-standard-size+ #:+cty-legacy-header-size+
    #:load-city-stream #:load-city-file #:save-city-stream #:save-city-file
 
-   ;; MapGenerator
+   ;; Gerador procedural de mapas/terrenos (map-generator.lisp)
    #:map-generator #:make-map-generator #:generate-map #:generate-some-city #:generate-new-city
 
-   ;; Tools subsystem
+   ;; Subsistema de ferramentas, pré-visualização e auto-conexão (tools.lisp)
    #:tool-get-tile #:tool-set-tile #:tool-spend #:tool-make-sound #:tool-set-result
    #:sound-info #:sound-info-x #:sound-info-y #:sound-info-sound
    #:tool-preview #:make-tool-preview #:tool-preview-offset-x #:tool-preview-offset-y
@@ -159,7 +205,8 @@
    #:get-tool-preview #:apply-tool-stroke #:apply-tool
    #:fix-single #:fix-zone #:fix-border
 
-   ;; Power, Scans, Budget, Evaluation, Traffic
+   ;; Rede elétrica, varreduras espaciais, orçamento, avaliação e tráfego
+   ;; (power.lisp, scans.lisp, budget.lisp, evaluation.lisp, traffic.lisp)
    #:power-scan #:power-zone #:shutdown-zone #:kill-zone
    #:get-fire-station-coverage #:get-land-value #:get-traffic-density
    #:get-population-density #:location-of-max-pollution #:get-dis-cc
@@ -171,7 +218,7 @@
    #:eval-init #:run-city-evaluation
    #:traffic-gen #:make-traffic-gen #:make-traffic #:traffic-find-perimeter-road
 
-   ;; Sprites
+   ;; Entidades móveis animadas / Sprites (sprites.lisp)
    #:sprite #:sprite-city #:sprite-kind #:sprite-offx #:sprite-offy
    #:sprite-width #:sprite-height #:sprite-frame #:sprite-x #:sprite-y
    #:sprite-last-x #:sprite-last-y #:sprite-dir #:sprite-visible-p
@@ -181,11 +228,12 @@
    #:make-explosion #:make-explosion-at #:generate-ship #:generate-copter
    #:generate-plane #:generate-train
 
-   ;; Disasters
+   ;; Desastres naturais e acidentes (disasters.lisp)
    #:do-meltdown #:make-meltdown #:make-earthquake #:set-fire #:make-fire
    #:make-monster #:make-tornado #:make-flood #:do-disasters
 
-   ;; Behaviors & Main Simulation Loop
+   ;; Comportamentos por tile e laço principal de simulação
+   ;; (behaviors-terrain.lisp, behaviors-zones.lisp, simulation.lisp)
    #:process-tile #:clear-census #:map-scan #:map-scan-tile #:animate-tiles
    #:check-growth #:do-messages #:simulate-phase #:step-sim #:budget-time-p
    #:animate #:city-population #:query-zone-status

@@ -4,12 +4,69 @@
 ;;;;
 ;;;; Licensed under the GNU GPLv3 with Section 7 additional terms.
 ;;;;
-;;;; Main 16-phase simulation loop, tile animation, periodic city messages,
-;;;; query tool inspection, and option toggles matching Micropolis.java.
+;;;; ==========================================================================
+;;;; LOOP PRINCIPAL DE SIMULAÇÃO (MÁQUINA DE 16 FASES), ANIMAÇÃO E CONSULTA
+;;;; ==========================================================================
+;;;;
+;;;; Este módulo orquestra o relógio da simulação urbana do MicropolisCL
+;;;; (correspondente a `Micropolis.java`), distribuindo o custo computacional de
+;;;; um passo completo da cidade em 16 fases discretas (`simulate-phase`):
+;;;;
+;;;;   Relógios hierárquicos (`animate` -> `step-sim` -> `simulate-phase`):
+;;;;     - `animate` (tick de interface/front-end): incrementa `city-acycle`
+;;;;       (módulo 960). A cada 2 ticks (`acycle` par), chama `step-sim`; em
+;;;;       todos os ticks, move sprites (`move-objects`) e anima tiles
+;;;;       (`animate-tiles`).
+;;;;     - `step-sim`: incrementa `city-fcycle` (módulo 1024) e executa
+;;;;       `(simulate-phase city (mod fcycle 16))`.
+;;;;     - `budget-time-p`: predicado exato que informa ao controlador de UI o
+;;;;       momento de abrir a janela de orçamento anual (quando `city-time > 0`
+;;;;       é múltiplo de `+tax-freq+`, imediatamente antes da fase 10 no tick
+;;;;       par de `acycle`).
+;;;;
+;;;;   Máquina de 16 fases (`simulate-phase`, `mod16` de 0 a 15):
+;;;;     - Fase 0:   Incrementa `city-scycle` (módulo 1024) e `city-time`
+;;;;                 (relógio de semanas/meses da cidade); a cada 2 `scycle`
+;;;;                 recalcula as válvulas de demanda R/C/I (`set-valves`);
+;;;;                 zera todos os acumuladores do censo (`clear-census`).
+;;;;     - Fases 1..8: 8 faixas verticais de varredura do mapa (`map-scan`),
+;;;;                 dividindo `city-width` em 8 bandas de largura `band = w/8`
+;;;;                 (a 8ª banda absorve eventual resto até `city-width`).
+;;;;                 Cada tile com comportamento definido em `tiles.rc` despacha
+;;;;                 via CLOS para `process-tile` (terrenos e zonas).
+;;;;     - Fase 9:   Censo periódico (`+census-rate+` para histórico de 10 anos e
+;;;;                 `+census-rate+ * 12` para 120 anos), arrecadação parcial de
+;;;;                 impostos (`collect-tax-partial`) e, a cada `+tax-freq+`,
+;;;;                 arrecadação anual (`collect-tax`) + avaliação da prefeitura
+;;;;                 (`run-city-evaluation`).
+;;;;     - Fase 10:  Decaimento da taxa de crescimento (`dec-rog-mem` a cada 5
+;;;;                 `scycle`) e do tráfego (`dec-traffic-mem`), notificação de
+;;;;                 camadas de sobreposição (overlays) e mensagens/marcos
+;;;;                 populacionais (`do-messages` / `check-growth`).
+;;;;     - Fase 11:  Propagação da rede elétrica (`power-scan`) e aviso de overlay.
+;;;;     - Fase 12:  Análise de poluição, terreno e valor da terra (`ptl-scan`).
+;;;;     - Fase 13:  Análise de criminalidade e cobertura policial (`crime-scan`).
+;;;;     - Fase 14:  Análise de densidade populacional, centro de massa e taxa
+;;;;                 comercial (`pop-den-scan`).
+;;;;     - Fase 15:  Difusão da cobertura de bombeiros (`fire-analysis`) e
+;;;;                 sorteio de desastres naturais (`do-disasters`).
+;;;;
+;;;;   Outros subsistemas deste arquivo:
+;;;;     - `animate-tiles`: percorre a grade inteira avançando cada tile animado
+;;;;       para o próximo quadro via ponteiro `tile-spec-anim-next`, preservando
+;;;;       os bits de flags em `+allbits+`.
+;;;;     - `query-zone-status`: monta o DTO `zone-status` para a ferramenta de
+;;;;       consulta, convertendo os valores brutos das matrizes 2x2 e 8x8 em
+;;;;       índices discretos de descrição na interface.
+;;;;     - Alternadores de opções (`toggle-auto-budget`, `toggle-auto-bulldoze`,
+;;;;       `toggle-disasters`).
 
 (in-package #:micropolis-cl.engine)
 
 (defun clear-census (city)
+  "Zera todos os contadores populacionais, contadores de zonas/prédios cívicos,
+a pilha `city-power-plants` e as grades 8x8 de cobertura de bombeiros e polícia
+no início de cada ciclo completo (fase 0), preparando a coleta das fases 1..8."
   (setf (city-powered-zone-count city) 0
         (city-unpowered-zone-count city) 0
         (city-fire-pop city) 0
@@ -41,18 +98,25 @@
               (aref pm y x) 0)))))
 
 (defun map-scan-tile (city xpos ypos)
+  "Consulta o comportamento associado ao tile em (XPOS, YPOS) via `tile-behavior`
+e, caso exista, despacha para a função genérica CLOS `process-tile`."
   (let* ((tile (get-tile city xpos ypos))
          (behavior (tile-behavior tile)))
     (when behavior
       (process-tile behavior city xpos ypos tile))))
 
 (defun map-scan (city x0 x1)
+  "Varre a faixa vertical de colunas `[X0, X1)` do mapa em ordem coluna-linha,
+invocando `map-scan-tile` em cada coordenada."
   (let ((h (city-height city)))
     (loop for x from x0 below x1 do
       (dotimes (y h)
         (map-scan-tile city x y)))))
 
 (defun animate-tiles (city)
+  "Avança todos os tiles animados da grade (fogo, tráfego, fumaça de usinas,
+radar de aeroporto, estádio em jogo, etc.) seguindo `tile-spec-anim-next` e
+preservando intactos os bits de flags (`+allbits+`, como energia)."
   (let ((grid (city-map city))
         (h (city-height city))
         (w (city-width city)))
@@ -67,6 +131,9 @@
                                     flags)))))))))
 
 (defun check-growth (city)
+  "A cada 4 unidades de `city-time`, recalcula a população exibida
+`20 * (res + 8*com + 8*ind)`, dispara mensagens de marco populacional ao cruzar
+2k, 10k, 50k, 100k ou 500k habitantes e atualiza `city-last-city-pop`."
   (when (= (mod (city-time city) 4) 0)
     (let ((new-pop (* (+ (city-res-pop city)
                          (* (city-com-pop city) 8)
@@ -86,6 +153,10 @@
       (setf (city-last-city-pop city) new-pop))))
 
 (defun do-messages (city)
+  "Executa `check-growth` e avalia um calendário cíclico de 64 passos
+(`(mod city-time 64)`) para emitir alertas de infraestrutura, serviços, finanças
+e teto populacional (`res-cap`, `ind-cap`, `com-cap`, que travam as válvulas R/C/I
+até a construção de estádio, porto ou aeroporto)."
   (check-growth city)
   (let ((total-zone-count (+ (city-res-zone-count city)
                              (city-com-zone-count city)
@@ -105,6 +176,7 @@
             (fire-city-message city :need-rails nil)))
       (22 (when (and (> total-zone-count 10) (= power-count 0))
             (fire-city-message city :need-power nil)))
+      ;; Atualização dos tetos de demanda (caps) por falta de estádio/porto/aeroporto.
       (26 (setf (city-res-cap city) (and (> (city-res-pop city) 500) (= (city-stadium-count city) 0)))
           (when (city-res-cap city)
             (fire-city-message city :need-stadium nil)))
@@ -138,7 +210,12 @@
             (fire-city-message city :high-traffic nil))))))
 
 (defun simulate-phase (city mod16)
-  "Executes phase 0..15 of the urban simulation cycle."
+  "Executa a fase MOD16 (0..15) da máquina de 16 fases do ciclo urbano:
+0 = relógios, válvulas e `clear-census`; 1..8 = 8 bandas de `map-scan`;
+9 = censo, impostos e avaliação; 10 = decaimento de ROG/tráfego, overlays e
+mensagens; 11 = energia (`power-scan`); 12 = poluição/terreno/valor (`ptl-scan`);
+13 = crime (`crime-scan`); 14 = densidade populacional (`pop-den-scan`);
+15 = bombeiros (`fire-analysis`) e desastres (`do-disasters`)."
   (let ((band (truncate (city-width city) 8)))
     (ecase mod16
       (0
@@ -147,6 +224,7 @@
        (when (= (mod (city-scycle city) 2) 0)
          (set-valves city))
        (clear-census city))
+      ;; 8 faixas verticais de varredura cobrindo [0, city-width).
       (1 (map-scan city (* 0 band) (* 1 band)))
       (2 (map-scan city (* 1 band) (* 2 band)))
       (3 (map-scan city (* 2 band) (* 3 band)))
@@ -188,17 +266,25 @@
        (do-disasters city)))))
 
 (defun step-sim (city)
+  "Avança um passo da máquina de fases: incrementa `city-fcycle` (módulo 1024)
+e despacha a fase `(mod fcycle 16)` em `simulate-phase`."
   (setf (city-fcycle city) (mod (1+ (city-fcycle city)) 1024))
   (simulate-phase city (mod (city-fcycle city) 16)))
 
 (defun budget-time-p (city)
+  "Retorna verdadeiro no instante exato em que o ciclo anual de orçamento deve
+ser apresentado ao jogador: `city-time` positivo e múltiplo de `+tax-freq+`,
+logo após a fase 9 (`(mod (1+ fcycle) 16) == 10`) e no tick par seguinte de `acycle`."
   (and (/= (city-time city) 0)
        (= (mod (city-time city) +tax-freq+) 0)
        (= (mod (1+ (city-fcycle city)) 16) 10)
        (= (mod (1+ (city-acycle city)) 2) 0)))
 
 (defun animate (city)
-  "Main front-end tick entry point matching Micropolis.animate()."
+  "Ponto de entrada principal de cada tick do front-end (equivalente a
+`Micropolis.animate()`): incrementa `city-acycle` (módulo 960), avança uma fase
+da simulação via `step-sim` em ticks pares, movimenta sprites (`move-objects`)
+e atualiza animações de tiles (`animate-tiles`)."
   (setf (city-acycle city) (mod (1+ (city-acycle city)) 960))
   (when (= (mod (city-acycle city) 2) 0)
     (step-sim city))
@@ -206,10 +292,14 @@
   (animate-tiles city))
 
 (defun city-population (city)
+  "Retorna a população total mais recente da cidade (`city-last-city-pop`)."
   (city-last-city-pop city))
 
 (defun query-zone-status (city xpos ypos)
-  "Returns a ZONE-STATUS DTO for the Query Tool at (XPOS, YPOS)."
+  "Monta e retorna o DTO `zone-status` para a ferramenta de consulta (Query Tool)
+na coordenada (XPOS, YPOS), traduzindo os valores brutos das grades 2x2
+(`pop-density`, `land-value-mem`, `crime-mem`, `pollution-mem`) e 8x8
+(`rate-og-mem`) para os índices discretos de rótulos usados pela interface."
   (let* ((hx (truncate xpos 2))
          (hy (truncate ypos 2))
          (sx (truncate xpos 8))
@@ -236,13 +326,16 @@
                       :growth-rate rog)))
 
 (defun toggle-auto-budget (city)
+  "Alterna a opção de aprovação automática do orçamento anual e notifica ouvintes."
   (setf (city-auto-budget city) (not (city-auto-budget city)))
   (fire-options-changed city))
 
 (defun toggle-auto-bulldoze (city)
+  "Alterna a opção de demolição automática ao construir sobre obstáculos e notifica ouvintes."
   (setf (city-auto-bulldoze city) (not (city-auto-bulldoze city)))
   (fire-options-changed city))
 
 (defun toggle-disasters (city)
+  "Alterna a flag `city-no-disasters` (habilita/desabilita desastres) e notifica ouvintes."
   (setf (city-no-disasters city) (not (city-no-disasters city)))
   (fire-options-changed city))

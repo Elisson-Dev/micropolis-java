@@ -7,10 +7,61 @@
 ;;;; SDL2 port of micropolisj.util (TranslationTool / StringsModel):
 ;;;; Interactive table editor for CityMessages, CityStrings, GuiStrings, and
 ;;;; StatusMessages saving to ~/micropolis-translations/micropolisj/.
+;;;;
+;;;; ==========================================================================
+;;;; GUIA DIDÁTICO DO MÓDULO (PT-BR)
+;;;; ==========================================================================
+;;;; Este arquivo implementa o utilitário de tradução do MicropolisCL, portando
+;;;; `TranslationTool` e `StringsModel` do MicropolisJ para Common Lisp + SDL2.
+;;;; Ele permite visualizar e editar as traduções dos 4 bundles `.properties`
+;;;; do jogo (`CityMessages`, `CityStrings`, `GuiStrings` e `StatusMessages`)
+;;;; e gravar sobreposições do usuário em `~/micropolis-translations/micropolisj/`.
+;;;;
+;;;; Principais conceitos de Common Lisp, CLOS e SDL2 presentes neste módulo:
+;;;;
+;;;; 1. Modelo de dados híbrido (`defstruct` + `defclass`):
+;;;;    - `string-row` (`defstruct`): registro leve e compacto que identifica
+;;;;      uma linha da tabela pelo par `(bundle, key)`.
+;;;;    - `locale-data` (`defstruct`): armazena o código do idioma (`NIL` para
+;;;;      o idioma base inglês `"C"`), uma tabela hash de tabelas hash
+;;;;      (`bundle -> (key -> valor)`) e a flag booleana `dirty` indicando se
+;;;;      houve alterações ainda não salvas.
+;;;;    - `strings-model` (`defclass`): classe CLOS que encapsula o diretório
+;;;;      de trabalho (`working-dir`), o vetor ordenado de linhas (`rows`, para
+;;;;      acesso O(1) via `aref`) e a lista de locales carregados (`locales`).
+;;;;
+;;;; 2. Serialização Java `.properties` com escape `\uXXXX` (`%escape-prop-value`
+;;;;    e `strings-model-save`):
+;;;;    Arquivos `.properties` clássicos do Java codificam caracteres fora do
+;;;;    ASCII (`(> code 127)`) usando escapes hexadecimais de 4 dígitos
+;;;;    `\uXXXX` (gerados por `(format out "\\u~4,'0X" code)`), além de escapar
+;;;;    `\\`, `\n`, `\r` e `\t`. A gravação cria diretórios intermediários com
+;;;;    `ensure-directories-exist` e reescreve cada bundle modificado de forma
+;;;;    ordenada por chave.
+;;;;
+;;;; 3. Interface tabular SDL2 com edição inline via `SDL_TEXTINPUT`
+;;;;    (`run-translation-tool-on-window` e `run-translation-tool`):
+;;;;    Desenha uma tabela virtualizada de 3 colunas ("Bundle : Key",
+;;;;    "English (C)" e "Locale (<código>)"), renderizando apenas o intervalo
+;;;;    visível `[scroll-row, scroll-row + vis-rows)`. Ao pressionar Enter ou
+;;;;    clicar na coluna da direita, ativa `sdl-start-text-input` para receber
+;;;;    eventos `+sdl-event-textinput+` com suporte completo a caracteres UTF-8
+;;;;    acentuados, confirmando com Enter ou cancelando com Esc, sempre com
+;;;;    `unwind-protect` garantindo `sdl-stop-text-input` e liberação de memória.
+;;;;
+;;;; 4. Inversão de dependência via `mp-gui:*translation-tool-hook*`:
+;;;;    Ao final do arquivo, uma forma top-level instala uma função lambda na
+;;;;    variável especial `*translation-tool-hook*` (exportada por
+;;;;    `micropolis-cl.gui`, pacote usado por `micropolis-cl.util`). Assim, o
+;;;;    menu Ajuda -> Ferramenta de Tradução de `main-window.lisp` consegue
+;;;;    abrir este editor reutilizando a própria janela SDL2 já aberta, sem
+;;;;    introduzir dependência circular entre os módulos.
 
 (defpackage #:micropolis-cl.util
   (:use #:cl #:micropolis-cl.engine #:micropolis-cl.sdl2 #:micropolis-cl.assets #:micropolis-cl.gui)
   (:nicknames #:mp-util)
+  (:documentation "Utilitários auxiliares do MicropolisCL, incluindo o modelo `strings-model' e a
+interface SDL2 interativa do editor de traduções (`TranslationTool').")
   (:export
    #:strings-model
    #:make-strings-model
@@ -26,26 +77,39 @@
 (in-package #:micropolis-cl.util)
 
 (defparameter +bundle-files+
-  '("CityMessages" "CityStrings" "GuiStrings" "StatusMessages"))
+  '("CityMessages" "CityStrings" "GuiStrings" "StatusMessages")
+  "Lista canônica dos quatro bundles `.properties' gerenciados pelo TranslationTool.")
 
 (defstruct string-row
+  "Linha da tabela de traduções representando uma chave única dentro de um bundle."
   (bundle "" :type string)
   (key "" :type string))
 
 (defstruct locale-data
-  (code nil) ; NIL for base "C"
-  (tables (make-hash-table :test #'equal)) ; bundle -> hash-table(key -> val)
+  "Conjunto de tabelas de tradução de um idioma (ou `NIL' para o idioma base \"C\").
+O slot `tables' mapeia `bundle -> hash-table(key -> valor)' e `dirty' marca
+modificações pendentes de gravação em disco."
+  (code nil) ; NIL representa o idioma base "C" (inglês original)
+  (tables (make-hash-table :test #'equal)) ; bundle -> hash-table(chave -> valor)
   (dirty nil :type boolean))
 
 (defclass strings-model ()
   ((working-dir :initarg :working-dir :reader strings-model-working-dir)
    (rows :initform #() :accessor strings-model-rows)
-   (locales :initform nil :accessor strings-model-locales)))
+   (locales :initform nil :accessor strings-model-locales))
+  (:documentation "Modelo tabular de traduções (equivalente a `StringsModel.java').
+Mantém o diretório de gravação do usuário (`working-dir'), o vetor ordenado de
+chaves base (`rows') e a lista de `locale-data' carregados (`locales')."))
 
 (defun %default-translation-work-dir ()
+  "Retorna o diretório padrão do usuário (`~/micropolis-translations/') onde as
+traduções personalizadas são lidas como sobreposição e gravadas."
   (merge-pathnames "micropolis-translations/" (user-homedir-pathname)))
 
 (defun %load-locale-tables (work-dir code)
+  "Carrega as tabelas dos 4 bundles para o idioma CODE (ou `NIL' para base \"C\").
+Primeiro lê os recursos distribuídos com o projeto (`.properties' ou `.utf8') e,
+para locales não-base, sobrepõe eventuais edições salvas pelo usuário em WORK-DIR."
   (let ((ld (make-locale-data :code code))
         (sdir (strings-dir)))
     (dolist (bundle +bundle-files+)
@@ -58,7 +122,7 @@
              (tbl (if (and base-p (probe-file base-p))
                       (read-properties-file base-p)
                       (make-hash-table :test #'equal))))
-        ;; Overlay user edits from working-dir/micropolisj/ if present
+        ;; Sobrepõe edições salvas pelo usuário em working-dir/micropolisj/, se existirem
         (when code
           (let ((user-p (merge-pathnames (format nil "micropolisj/~A_~A.properties" bundle code) work-dir)))
             (when (probe-file user-p)
@@ -68,6 +132,8 @@
     ld))
 
 (defun make-strings-model (&key (working-dir (%default-translation-work-dir)))
+  "Cria e inicializa um `strings-model' carregando o locale base \"C\" e montando
+o vetor ordenado de `string-row' com todas as chaves dos 4 bundles."
   (let* ((m (make-instance 'strings-model :working-dir working-dir))
          (base (%load-locale-tables working-dir nil))
          (row-list nil))
@@ -82,6 +148,8 @@
     m))
 
 (defun strings-model-add-locale (model code)
+  "Carrega e adiciona o idioma CODE a MODEL (caso ainda não esteja presente) e
+retorna o próprio MODEL."
   (unless (find code (strings-model-locales model) :key #'locale-data-code :test #'equal)
     (let ((ld (%load-locale-tables (strings-model-working-dir model) code)))
       (setf (strings-model-locales model)
@@ -89,15 +157,20 @@
   model)
 
 (defun %find-locale (model code)
+  "Busca em MODEL o `locale-data' correspondente ao código de idioma CODE."
   (find code (strings-model-locales model) :key #'locale-data-code :test #'equal))
 
 (defun strings-model-get-value (model row-idx locale-code)
+  "Retorna a string traduzida da linha ROW-IDX no idioma LOCALE-CODE (ou `NIL'
+para o inglês base), devolvendo string vazia `\"\"' se a chave não existir."
   (let* ((row (aref (strings-model-rows model) row-idx))
          (ld (%find-locale model locale-code))
          (tbl (and ld (gethash (string-row-bundle row) (locale-data-tables ld)))))
     (if tbl (or (gethash (string-row-key row) tbl) "") "")))
 
 (defun strings-model-set-value (model row-idx locale-code new-value)
+  "Atualiza o valor da célula `(ROW-IDX, LOCALE-CODE)' em MODEL para NEW-VALUE
+e marca o respectivo `locale-data' como `dirty' para persistência posterior."
   (let* ((row (aref (strings-model-rows model) row-idx))
          (ld (%find-locale model locale-code))
          (tbl (and ld (gethash (string-row-bundle row) (locale-data-tables ld)))))
@@ -106,6 +179,9 @@
             (locale-data-dirty ld) t))))
 
 (defun %escape-prop-value (str)
+  "Converte STR para o formato de valor `.properties' compatível com Java.
+Escapa barra invertida, quebra de linha, retorno de carro e tabulação, além de
+codificar qualquer caractere não-ASCII (`code > 127') como `\\uXXXX' em hexadecimal."
   (with-output-to-string (out)
     (loop for ch across str do
       (let ((code (char-code ch)))
@@ -118,7 +194,9 @@
           (t (write-char ch out)))))))
 
 (defun strings-model-save (model)
-  "Saves all dirty locales to <working-dir>/micropolisj/<bundle>_<code>.properties."
+  "Grava todos os idiomas modificados (`dirty') em `<working-dir>/micropolisj/<bundle>_<code>.properties'.
+Retorna o número total de arquivos `.properties' escritos e limpa a flag `dirty'
+de cada idioma salvo."
   (let ((saved 0)
         (wdir (strings-model-working-dir model)))
     (dolist (ld (strings-model-locales model))
@@ -141,11 +219,14 @@
     saved))
 
 ;;; ============================================================================
-;;; Interactive SDL2 TranslationTool UI
+;;; Interface tabular SDL2 interativa do TranslationTool
 ;;; ============================================================================
 
 (defun run-translation-tool-on-window (win ren res &key (initial-locale "pt") (max-frames nil))
-  "Runs the interactive TranslationTool UI on an existing SDL2 window/renderer."
+  "Executa a interface tabular interativa do TranslationTool em uma janela/renderer SDL2 já aberta.
+Suporta troca de idioma (`pt', `de', `fr', `sv'), rolagem por roda do mouse e
+setas, edição inline via `SDL_TEXTINPUT' (Enter confirma, Esc cancela) e gravação
+em disco pelo botão Save. Opcionalmente limita a execução a MAX-FRAMES (útil em testes)."
   (let* ((model (make-strings-model))
          (locales '("pt" "de" "fr" "sv"))
          (active-loc initial-locale)
@@ -168,7 +249,7 @@
                       (row-h 22)
                       (table-h (max 100 (- wh 104)))
                       (vis-rows (max 1 (truncate table-h row-h))))
-                 ;; Process events
+                 ;; Processa fila de eventos SDL2 (teclado, texto UTF-8, roda e cliques)
                  (loop while (sdl-poll-event ev) do
                    (let ((et (event-type ev)))
                      (cond
@@ -213,20 +294,20 @@
                        ((and (= et +sdl-event-mousebuttondown+) (= (event-button-button ev) 1))
                         (let ((cx (event-button-x ev))
                               (cy (event-button-y ev)))
-                          ;; Top locale selector buttons
+                          ;; Botões superiores de seleção de idioma
                           (loop for lc in locales
                                 for idx from 0 do
                                   (when (point-in-rect-p cx cy (+ 12 (* idx 64)) 10 58 24)
                                     (when editing (setf editing nil) (sdl-stop-text-input))
                                     (setf active-loc lc)))
-                          ;; Save button
+                          ;; Botão Salvar (grava todos os idiomas modificados)
                           (when (point-in-rect-p cx cy (- ww 200) 10 90 24)
                             (let ((n (strings-model-save model)))
                               (setf status-msg (format nil "Saved ~D .properties files." n))))
-                          ;; Close button
+                          ;; Botão Fechar
                           (when (point-in-rect-p cx cy (- ww 102) 10 90 24)
                             (setf running nil))
-                          ;; Row click
+                          ;; Clique em uma linha da tabela (coluna direita entra em edição inline)
                           (when (and (>= cy (+ table-y 22)) (< cy (+ table-y table-h)))
                             (let ((idx (+ scroll-row (truncate (- cy (+ table-y 22)) row-h))))
                               (when (and (<= 0 idx) (< idx nrows))
@@ -236,10 +317,10 @@
                                         edit-buf (strings-model-get-value model idx active-loc))
                                   (sdl-start-text-input))))))))))
 
-                 ;; Render TranslationTool
+                 ;; Renderiza a interface do TranslationTool
                  (sdl-set-render-draw-color ren 34 38 44 255)
                  (sdl-render-clear ren)
-                 ;; Top bar
+                 ;; Barra superior com botões de idioma, instrução, Save e Close
                  (draw-bevel-box ren 0 0 ww 42 :bg-r 46 :bg-g 50 :bg-b 58)
                  (loop for lc in locales
                        for idx from 0 do
@@ -253,7 +334,7 @@
                  (draw-button res (- ww 102) 10 90 24 "Close"
                               :hovered (point-in-rect-p mx my (- ww 102) 10 90 24))
 
-                 ;; Table header
+                 ;; Cabeçalho das 3 colunas da tabela
                  (let ((c1 (truncate ww 3))
                        (c2 (truncate (* ww 2) 3)))
                    (draw-bevel-box ren 8 table-y (- ww 16) 22 :bg-r 58 :bg-g 64 :bg-b 74)
@@ -262,7 +343,7 @@
                    (draw-text res (format nil "Locale (~A)" active-loc) (+ c2 8) (+ table-y 4)
                               :size 12 :r 130 :g 240 :b 150)
 
-                   ;; Visible rows
+                   ;; Linhas visíveis (janela virtualizada a partir de scroll-row)
                    (dotimes (v (min vis-rows (- nrows scroll-row)))
                      (let* ((idx (+ scroll-row v))
                             (row (aref rows idx))
@@ -286,7 +367,7 @@
                                     :b (if (and editing sel) 120 250)
                                     :max-w (- ww c2 20))))))
 
-                 ;; Bottom status bar
+                 ;; Barra de status inferior (mensagem e posição da linha atual)
                  (draw-bevel-box ren 0 (- wh 32) ww 32 :bg-r 42 :bg-g 46 :bg-b 54)
                  (draw-text res status-msg 12 (- wh 22) :size 12 :r 195 :g 210 :b 225)
                  (draw-text res (format nil "Row ~D / ~D" (1+ selected-row) nrows)
@@ -294,12 +375,15 @@
                  (sdl-render-present ren)
                  (incf frame)
                  (sdl-delay 16)))))
+      ;; Garante desativação do modo texto e liberação do buffer C de eventos
       (when editing (sdl-stop-text-input))
       (free-sdl-event-buffer ev)))
   t)
 
 (defun run-translation-tool (&key (initial-locale "pt") (max-frames nil))
-  "Standalone launcher for MicropolisCL TranslationTool."
+  "Ponto de entrada independente (standalone) para o TranslationTool em SDL2.
+Inicializa SDL2, SDL2_image e SDL2_ttf, cria janela/renderer próprios, executa
+`run-translation-tool-on-window' e libera todos os recursos com `unwind-protect'."
   (ensure-sdl2-libraries-loaded)
   (when (< (sdl-init (logior +sdl-init-video+ +sdl-init-timer+)) 0)
     (error "SDL_Init failed: ~A" (sdl-get-error)))
@@ -321,7 +405,8 @@
       (img-quit)
       (sdl-quit))))
 
-;; Install hook into GUI Help -> Translation Tool menu
+;; Instala o hook de inversão de dependência em `mp-gui:*translation-tool-hook*'
+;; para habilitar o item Ajuda -> Ferramenta de Tradução na janela principal.
 (setf *translation-tool-hook*
       (lambda (win ren res)
         (run-translation-tool-on-window win ren res)))
