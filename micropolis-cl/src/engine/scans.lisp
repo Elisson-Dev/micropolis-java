@@ -1,0 +1,348 @@
+;;;; This file is part of MicropolisCL (Common Lisp port of MicropolisJ).
+;;;; Copyright (C) 2013 Jason Long (MicropolisJ)
+;;;; Portions Copyright (C) 1989-2007 Electronic Arts Inc.
+;;;;
+;;;; Licensed under the GNU GPLv3 with Section 7 additional terms.
+;;;;
+;;;; Spatial analysis scans and diffusion filters: popDenScan, ptlScan,
+;;;; crimeScan, fireAnalysis, traffic/ROG decay, and grid accessors.
+
+(in-package #:micropolis-cl.engine)
+
+;;; ============================================================================
+;;; Grid Query Helpers
+;;; ============================================================================
+
+(defun get-fire-station-coverage (city xpos ypos)
+  (aref (city-fire-rate city) (truncate ypos 8) (truncate xpos 8)))
+
+(defun get-land-value (city xpos ypos)
+  (if (test-bounds city xpos ypos)
+      (aref (city-land-value-mem city) (truncate ypos 2) (truncate xpos 2))
+      0))
+
+(defun get-traffic-density (city xpos ypos)
+  (if (test-bounds city xpos ypos)
+      (aref (city-trf-density city) (truncate ypos 2) (truncate xpos 2))
+      0))
+
+(defun get-population-density (city xpos ypos)
+  (aref (city-pop-density city) (truncate ypos 2) (truncate xpos 2)))
+
+(defun location-of-max-pollution (city)
+  (make-city-location (city-pollution-max-x city) (city-pollution-max-y city)))
+
+(defun get-dis-cc (city x y)
+  "Manhattan distance (in 2x2 scale) from (X, Y) to center of mass, capped at 32."
+  (let* ((xdis (abs (- x (truncate (city-center-mass-x city) 2))))
+         (ydis (abs (- y (truncate (city-center-mass-y city) 2))))
+         (z (+ xdis ydis)))
+    (min 32 z)))
+
+;;; ============================================================================
+;;; 2D Smoothing Filters
+;;; ============================================================================
+
+(defun do-smooth (tem)
+  "Classic Micropolis 5-point sum divided by 4, capped at 255."
+  (declare (type (simple-array (signed-byte 32) (* *)) tem))
+  (let* ((h (array-dimension tem 0))
+         (w (array-dimension tem 1))
+         (tem2 (make-array (list h w) :element-type '(signed-byte 32) :initial-element 0)))
+    (dotimes (y h)
+      (dotimes (x w)
+        (let ((z (aref tem y x)))
+          (when (> x 0)        (incf z (aref tem y (1- x))))
+          (when (< (1+ x) w)   (incf z (aref tem y (1+ x))))
+          (when (> y 0)        (incf z (aref tem (1- y) x)))
+          (when (< (1+ y) h)   (incf z (aref tem (1+ y) x)))
+          (setf z (truncate z 4))
+          (when (> z 255) (setf z 255))
+          (setf (aref tem2 y x) z))))
+    tem2))
+
+(defun smooth-terrain (qtem)
+  "4x4 terrain filter: (neighbors / 4) + (self / 2)."
+  (declare (type (simple-array (signed-byte 32) (* *)) qtem))
+  (let* ((qwy (array-dimension qtem 0))
+         (qwx (array-dimension qtem 1))
+         (mem (make-array (list qwy qwx) :element-type '(signed-byte 32) :initial-element 0)))
+    (dotimes (y qwy)
+      (dotimes (x qwx)
+        (let ((z 0))
+          (when (> x 0)        (incf z (aref qtem y (1- x))))
+          (when (< (1+ x) qwx) (incf z (aref qtem y (1+ x))))
+          (when (> y 0)        (incf z (aref qtem (1- y) x)))
+          (when (< (1+ y) qwy) (incf z (aref qtem (1+ y) x)))
+          (setf (aref mem y x) (+ (truncate z 4) (truncate (aref qtem y x) 2))))))
+    mem))
+
+(defun smooth-fire-police-map (omap)
+  "8x8 coverage filter: ((neighbors / 4) + self) / 2."
+  (declare (type (simple-array (signed-byte 32) (* *)) omap))
+  (let* ((smy (array-dimension omap 0))
+         (smx (array-dimension omap 1))
+         (nmap (make-array (list smy smx) :element-type '(signed-byte 32) :initial-element 0)))
+    (dotimes (sy smy)
+      (dotimes (sx smx)
+        (let ((edge 0))
+          (when (> sx 0)        (incf edge (aref omap sy (1- sx))))
+          (when (< (1+ sx) smx) (incf edge (aref omap sy (1+ sx))))
+          (when (> sy 0)        (incf edge (aref omap (1- sy) sx)))
+          (when (< (1+ sy) smy) (incf edge (aref omap (1+ sy) sx)))
+          (setf edge (+ (truncate edge 4) (aref omap sy sx)))
+          (setf (aref nmap sy sx) (truncate edge 2)))))
+    nmap))
+
+;;; ============================================================================
+;;; Population Density, Center of Mass & Commercial Rate (Phase 14)
+;;; ============================================================================
+
+(defun do-free-pop (city xpos ypos)
+  "Counts individual houses (LHTHR..HHTHR) in the 3x3 around (XPOS, YPOS)."
+  (let ((count 0))
+    (loop for x from (1- xpos) to (1+ xpos) do
+      (loop for y from (1- ypos) to (1+ ypos) do
+        (when (test-bounds city x y)
+          (let ((loc (get-tile city x y)))
+            (when (<= +lhthr+ loc +hhthr+)
+              (incf count))))))
+    count))
+
+(defun compute-pop-den (city x y tile)
+  (cond
+    ((= tile +resclr+)  (do-free-pop city x y))
+    ((< tile +combase+) (residential-zone-pop tile))
+    ((< tile +indbase+) (* (commercial-zone-pop tile) 8))
+    ((< tile +portbase+) (* (industrial-zone-pop tile) 8))
+    (t 0)))
+
+(defun dist-int-market (city)
+  (let* ((cr (city-com-rate city))
+         (h (array-dimension cr 0))
+         (w (array-dimension cr 1)))
+    (dotimes (y h)
+      (dotimes (x w)
+        (let ((z (- 64 (truncate (get-dis-cc city (* x 4) (* y 4)) 4))))
+          (setf (aref cr y x) z))))))
+
+(defun pop-den-scan (city)
+  (let* ((xtot 0)
+         (ytot 0)
+         (zone-count 0)
+         (width (city-width city))
+         (height (city-height city))
+         (hw (truncate (1+ width) 2))
+         (hh (truncate (1+ height) 2))
+         (tem (make-array (list hh hw) :element-type '(signed-byte 32) :initial-element 0)))
+    (dotimes (x width)
+      (dotimes (y height)
+        (let ((tile (get-tile city x y)))
+          (when (tile-zone-center-p tile)
+            (let ((den (* (compute-pop-den city x y tile) 8)))
+              (when (> den 254) (setf den 254))
+              (setf (aref tem (truncate y 2) (truncate x 2)) den)
+              (incf xtot x)
+              (incf ytot y)
+              (incf zone-count))))))
+    (setf tem (do-smooth tem)
+          tem (do-smooth tem)
+          tem (do-smooth tem))
+    (let ((pd (city-pop-density city)))
+      (dotimes (x hw)
+        (dotimes (y hh)
+          (setf (aref pd y x) (* 2 (aref tem y x))))))
+    (dist-int-market city)
+    (if (/= zone-count 0)
+        (setf (city-center-mass-x city) (truncate xtot zone-count)
+              (city-center-mass-y city) (truncate ytot zone-count))
+        (setf (city-center-mass-x city) hw
+              (city-center-mass-y city) hh))
+    (fire-map-overlay-data-changed city :popden-overlay)
+    (fire-map-overlay-data-changed city :growthrate-overlay)))
+
+(defun calculate-center-mass (city)
+  (pop-den-scan city))
+
+;;; ============================================================================
+;;; Pollution, Terrain & Land Value Scan (Phase 12)
+;;; ============================================================================
+
+(defun ptl-scan (city)
+  (let* ((w (city-width city))
+         (h (city-height city))
+         (qx (truncate (+ w 3) 4))
+         (qy (truncate (+ h 3) 4))
+         (qtem (make-array (list qy qx) :element-type '(signed-byte 32) :initial-element 0))
+         (hwldx (truncate (+ w 1) 2))
+         (hwldy (truncate (+ h 1) 2))
+         (tem (make-array (list hwldy hwldx) :element-type '(signed-byte 32) :initial-element 0))
+         (lv-mem (city-land-value-mem city))
+         (pol-mem (city-pollution-mem city))
+         (cr-mem (city-crime-mem city))
+         (ter-mem (city-terrain-mem city))
+         (lv-total 0)
+         (lv-count 0))
+    (dotimes (x hwldx)
+      (dotimes (y hwldy)
+        (let ((plevel 0)
+              (lvflag 0)
+              (zx (* 2 x))
+              (zy (* 2 y)))
+          (loop for mx from zx to (1+ zx) do
+            (loop for my from zy to (1+ zy) do
+              (let ((tile (get-tile city mx my)))
+                (when (/= tile +dirt+)
+                  (if (< tile +rubble+)
+                      (incf (aref qtem (truncate y 2) (truncate x 2)) 15)
+                      (progn
+                        (incf plevel (tile-pollution-value tile))
+                        (when (tile-constructed-p tile)
+                          (incf lvflag))))))))
+          (when (< plevel 0) (setf plevel 250))
+          (when (> plevel 255) (setf plevel 255))
+          (setf (aref tem y x) plevel)
+          (if (/= lvflag 0)
+              (let ((dis (* (- 34 (get-dis-cc city x y)) 4)))
+                (incf dis (aref ter-mem (truncate y 2) (truncate x 2)))
+                (decf dis (aref pol-mem y x))
+                (when (> (aref cr-mem y x) 190) (decf dis 20))
+                (when (> dis 250) (setf dis 250))
+                (when (< dis 1)   (setf dis 1))
+                (setf (aref lv-mem y x) dis)
+                (incf lv-total dis)
+                (incf lv-count))
+              (setf (aref lv-mem y x) 0)))))
+    (setf (city-land-value-average city)
+          (if (/= lv-count 0) (truncate lv-total lv-count) 0))
+    (setf tem (do-smooth tem)
+          tem (do-smooth tem))
+    (let ((pcount 0)
+          (ptotal 0)
+          (pmax 0)
+          (rng (city-prng city)))
+      (dotimes (x hwldx)
+        (dotimes (y hwldy)
+          (let ((z (aref tem y x)))
+            (setf (aref pol-mem y x) z)
+            (when (/= z 0)
+              (incf pcount)
+              (incf ptotal z)
+              (when (or (> z pmax)
+                        (and (= z pmax) (= (jrand-next-int rng 4) 0)))
+                (setf pmax z
+                      (city-pollution-max-x city) (* 2 x)
+                      (city-pollution-max-y city) (* 2 y)))))))
+      (setf (city-pollution-average city)
+            (if (/= pcount 0) (truncate ptotal pcount) 0)))
+    (setf (city-terrain-mem city) (smooth-terrain qtem))
+    (fire-map-overlay-data-changed city :pollute-overlay)
+    (fire-map-overlay-data-changed city :landvalue-overlay)))
+
+;;; ============================================================================
+;;; Crime Scan (Phase 13) & Fire Analysis (Phase 15)
+;;; ============================================================================
+
+(defun crime-scan (city)
+  (let ((pm (city-police-map city)))
+    (setf pm (smooth-fire-police-map pm)
+          pm (smooth-fire-police-map pm)
+          pm (smooth-fire-police-map pm)
+          (city-police-map city) pm)
+    (let* ((pme (city-police-map-effect city))
+           (smy (array-dimension pm 0))
+           (smx (array-dimension pm 1)))
+      (dotimes (sy smy)
+        (dotimes (sx smx)
+          (setf (aref pme sy sx) (aref pm sy sx)))))
+    (let* ((lv-mem (city-land-value-mem city))
+           (pd (city-pop-density city))
+           (cr-mem (city-crime-mem city))
+           (hh (array-dimension lv-mem 0))
+           (hw (array-dimension lv-mem 1))
+           (rng (city-prng city))
+           (count 0)
+           (sum 0)
+           (cmax 0))
+      (dotimes (hy hh)
+        (dotimes (hx hw)
+          (let ((val (aref lv-mem hy hx)))
+            (if (/= val 0)
+                (progn
+                  (incf count)
+                  (let ((z (+ (- 128 val) (aref pd hy hx))))
+                    (setf z (min 300 z))
+                    (decf z (aref pm (truncate hy 4) (truncate hx 4)))
+                    (setf z (max 0 (min 250 z))
+                          (aref cr-mem hy hx) z)
+                    (incf sum z)
+                    (when (or (> z cmax)
+                              (and (= z cmax) (= (jrand-next-int rng 4) 0)))
+                      (setf cmax z
+                            (city-crime-max-x city) (* hx 2)
+                            (city-crime-max-y city) (* hy 2)))))
+                (setf (aref cr-mem hy hx) 0)))))
+      (setf (city-crime-average city)
+            (if (/= count 0) (truncate sum count) 0)))
+    (fire-map-overlay-data-changed city :police-overlay)))
+
+(defun fire-analysis (city)
+  (let ((fm (city-fire-st-map city)))
+    (setf fm (smooth-fire-police-map fm)
+          fm (smooth-fire-police-map fm)
+          fm (smooth-fire-police-map fm)
+          (city-fire-st-map city) fm)
+    (let* ((fr (city-fire-rate city))
+           (smy (array-dimension fm 0))
+           (smx (array-dimension fm 1)))
+      (dotimes (sy smy)
+        (dotimes (sx smx)
+          (setf (aref fr sy sx) (aref fm sy sx)))))
+    (fire-map-overlay-data-changed city :fire-overlay)))
+
+;;; ============================================================================
+;;; ROG & Traffic Decay, Add Traffic
+;;; ============================================================================
+
+(defun dec-rog-mem (city)
+  (let* ((rog (city-rate-og-mem city))
+         (h (array-dimension rog 0))
+         (w (array-dimension rog 1)))
+    (dotimes (y h)
+      (dotimes (x w)
+        (let ((z (aref rog y x)))
+          (cond
+            ((> z 0)
+             (decf (aref rog y x))
+             (when (> z 200) (setf (aref rog y x) 200)))
+            ((< z 0)
+             (incf (aref rog y x))
+             (when (< z -200) (setf (aref rog y x) -200)))))))))
+
+(defun dec-traffic-mem (city)
+  (let* ((trf (city-trf-density city))
+         (h (array-dimension trf 0))
+         (w (array-dimension trf 1)))
+    (dotimes (y h)
+      (dotimes (x w)
+        (let ((z (aref trf y x)))
+          (when (/= z 0)
+            (setf (aref trf y x)
+                  (cond ((> z 200) (- z 34))
+                        ((> z 24)  (- z 24))
+                        (t 0)))))))))
+
+(defgeneric redirect-helicopter-to-traffic (city map-x map-y)
+  (:documentation "Hook implemented by sprites.lisp to redirect active COP sprite."))
+
+(defun add-traffic (city map-x map-y traffic)
+  (let* ((trf (city-trf-density city))
+         (hy (truncate map-y 2))
+         (hx (truncate map-x 2))
+         (z (+ (aref trf hy hx) traffic)))
+    (when (and (> z 240) (= (jrand-next-int (city-prng city) 6) 0))
+      (setf z 240
+            (city-traffic-max-x city) map-x
+            (city-traffic-max-y city) map-y)
+      (redirect-helicopter-to-traffic city map-x map-y))
+    (setf (aref trf hy hx) z)))

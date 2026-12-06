@@ -28,6 +28,22 @@ dist/
 /micropolis-py-Tkinter/build/
 /micropolis-py-Tkinter/dist/
 
+# Artefatos Common Lisp / SBCL e assets gerados do port Lisp (micropolis-cl/)
+*.fasl
+*.lx64fsl
+*.dx64fsl
+*.x86f
+*.abcl
+*.lib
+*.fas
+*.dfsl
+*.cfasl
+*.err
+sbcl.core
+*.core
+/micropolis-cl/build-assets/
+/micropolis-cl/build/
+
 # Arquivos gerados em tempo de execução (cidades salvas e traduções locais)
 *.cty
 /micropolisj/

@@ -1,0 +1,32 @@
+;;;; Tests verifying bit-for-bit parity of java-random against JDK java.util.Random.
+
+(in-package #:micropolis-cl.tests)
+
+(deftest test-java-prng-parity ()
+  ;; Reference values verified against OpenJDK java.util.Random(42L)
+  (let ((rng (make-java-random 42)))
+    (check (= (jrand-next-int rng) -1170105035) "nextInt() #1 for seed 42")
+    (check (= (jrand-next-int rng) 234785527)   "nextInt() #2 for seed 42")
+    (check (= (jrand-next-int rng 100) 48)      "nextInt(100) #3 for seed 42")
+    (check (= (jrand-next-int rng 64) 3)        "nextInt(64) power-of-two #4 for seed 42")
+    (check (= (jrand-next-int rng 1000) 970)    "nextInt(1000) #5 for seed 42")
+    (check (eq (jrand-next-boolean rng) t)      "nextBoolean() #6 for seed 42")
+    (check (= (jrand-next-long rng) 5111195811822994797) "nextLong() #7 for seed 42"))
+  ;; Verify reset & types
+  (let ((rng (make-java-random 123456789)))
+    (let ((v1 (jrand-next-int rng 120)))
+      (jrand-set-seed rng 123456789)
+      (check (= v1 (jrand-next-int rng 120)) "jrand-set-seed determinism"))))
+
+(deftest test-core-types ()
+  (check (= (speed-animation-delay :normal) 125))
+  (check (= (speed-sim-steps-per-update :super-fast) 5))
+  (check (eq (ordinal-to-speed (speed-ordinal :fast)) :fast))
+  (check (= (game-level-starting-funds 0) 20000))
+  (check (= (game-level-starting-funds 2) 5000))
+  (check (string= (sound-wav-name :monster) "zombie-roar-5"))
+  (check (null (sound-wav-name :bulldoze)))
+  (check (= (tool-cost :airport) 10000))
+  (check (= (tool-width :airport) 6))
+  (check (message-use-notification-pane-p :meltdown-report))
+  (check (not (message-use-notification-pane-p :need-roads))))

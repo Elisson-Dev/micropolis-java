@@ -62,7 +62,13 @@ This repository contains a modified version of MicropolisJ 1.7 adding:
   * Python 3/Pygame port in `micropolis-py_pygames/` (headless engine, Pygame
     GUI, Pillow tile builders, Pygame translation tool and PT-BR analyses),
     derived from the Java sources and distributed under the same GPLv3-or-later
-    terms and GPL Section 7 additional terms described below.
+    terms and GPL Section 7 additional terms described below;
+  * Common Lisp (SBCL + ASDF + SDL2) port in `micropolis-cl/` (headless engine
+    with byte-for-byte `.cty` parity against `micropolisj.jar`, native SDL2
+    bindings via `sb-alien`, spritesheet compiler, SDL2 GUI/audio,
+    TranslationTool and test suite), derived from the Java sources and
+    distributed under the same GPLv3-or-later terms and GPL Section 7
+    additional terms described below.
 
 
 Python/Tkinter Port (`micropolis-py-Tkinter/`)
@@ -114,6 +120,38 @@ Arts trademarks remain the property of their owners; no trademark or
 publicity rights are granted (see "ADDITIONAL TERMS" below).
 
 
+Common Lisp/SDL2 Port (`micropolis-cl/`)
+----------------------------------------
+
+This repository also includes `micropolis-cl/` (MicropolisCL), a derivative
+port of MicropolisJ to Common Lisp (SBCL + ASDF) with an interactive SDL2 GUI
+and WAV audio via zero-dependency `sb-alien` FFI bindings (no Quicklisp
+required; only `sbcl`, `libsdl2-dev`, `libsdl2-image-dev`, `libsdl2-ttf-dev`
+and `libsdl2-mixer-dev` are needed). It preserves the `java.util.Random`
+48-bit LCG, data-driven tile recipes (`graphics/tiles.rc`), `.cty` 27,120-byte
+binary save-file format (verified byte-for-byte against `micropolisj.jar`
+across multiple map seeds and multi-year simulations), all 5 UI languages
+(`en`, `pt-BR`, `de`, `fr`, `sv`), tile atlas generation (`sm`, `8x8`, `16x16`,
+`32x32`) and `TranslationTool`.
+
+  * Verify dependencies and prebuild tile atlases: `./micropolis-cl/setup.sh`
+  * Run the game (SDL2 GUI): `./micropolis-cl/run.sh`
+  * Run the TranslationTool (SDL2): `./micropolis-cl/run.sh --translate`
+  * Rebuild tile spritesheets only: `./micropolis-cl/run.sh --build-tiles`
+  * Run unit tests + offscreen GUI smoke tests: `./micropolis-cl/run.sh --test`
+  * Verify Golden Master parity vs `micropolisj.jar`:
+    `python3 micropolis-cl/tests/golden-oracle/verify-parity.py`
+  * Architecture, prerequisites and usage: `micropolis-cl/README.md`
+
+This port is also a modified version of MicropolisJ and must be marked as
+such, not identified as the original program. It retains the copyright
+notices of Jason Long and Electronic Arts Inc. in source headers and in
+`micropolis-cl/README.md`, as well as the verbatim GNU GPLv3 text in
+`micropolis-cl/COPYING`. The SimCity name and any other Electronic Arts
+trademarks remain the property of their owners; no trademark or publicity
+rights are granted (see "ADDITIONAL TERMS" below).
+
+
 Additional Documentation
 ------------------------
 
@@ -133,6 +171,7 @@ Additional Documentation
   * micropolis-py_pygames/INSTALL              - Python/Pygame setup and build instructions
   * micropolis-py_pygames/HACKING              - Python/Pygame localization and TranslationTool
   * micropolis-py_pygames/análise_001.md..004  - Python/Pygame technical analyses and UML diagrams
+  * micropolis-cl/README.md                    - Common Lisp/SDL2 port overview, usage and tests
 
 See the COPYING file for the full text copy of the GNU General Public
 License.

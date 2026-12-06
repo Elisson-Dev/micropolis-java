@@ -1,0 +1,352 @@
+;;;; This file is part of MicropolisCL (Common Lisp port of MicropolisJ).
+;;;; Copyright (C) 2013 Jason Long (MicropolisJ)
+;;;; Portions Copyright (C) 1989-2007 Electronic Arts Inc.
+;;;;
+;;;; Licensed under the GNU GPLv3 with Section 7 additional terms.
+;;;;
+;;;; Procedural terrain generator matching MapGenerator.java bit-for-bit when
+;;;; given the same seed.
+
+(in-package #:micropolis-cl.engine)
+
+(defparameter +br-matrix+
+  #2A((0 0 0 3 3 3 0 0 0)
+      (0 0 3 2 2 2 3 0 0)
+      (0 3 2 2 2 2 2 3 0)
+      (3 2 2 2 2 2 2 2 3)
+      (3 2 2 2 4 2 2 2 3)
+      (3 2 2 2 2 2 2 2 3)
+      (0 3 2 2 2 2 2 3 0)
+      (0 0 3 2 2 2 3 0 0)
+      (0 0 0 3 3 3 0 0 0)))
+
+(defparameter +sr-matrix+
+  #2A((0 0 3 3 0 0)
+      (0 3 2 2 3 0)
+      (3 2 2 2 2 3)
+      (3 2 2 2 2 3)
+      (0 3 2 2 3 0)
+      (0 0 3 3 0 0)))
+
+(defparameter +red-tab+
+  (make-array 16 :element-type '(unsigned-byte 16)
+              :initial-contents
+              (list (+ +rivedge+ 8)  (+ +rivedge+ 8)  (+ +rivedge+ 12) (+ +rivedge+ 10)
+                    (+ +rivedge+ 0)  +river+          (+ +rivedge+ 14) (+ +rivedge+ 12)
+                    (+ +rivedge+ 4)  (+ +rivedge+ 6)  +river+          (+ +rivedge+ 8)
+                    (+ +rivedge+ 2)  (+ +rivedge+ 4)  (+ +rivedge+ 0)  +river+)))
+
+(defparameter +ted-tab+
+  (make-array 16 :element-type '(unsigned-byte 16)
+              :initial-contents
+              '(0 0 0 34
+                0 0 36 35
+                0 32 0 33
+                30 31 29 37)))
+
+(defparameter +dir-tab-x+ #( 0  1  1  1  0 -1 -1 -1))
+(defparameter +dir-tab-y+ #(-1 -1  0  1  1  1  0 -1))
+(defparameter +mg-dx+ #(-1 0 1 0))
+(defparameter +mg-dy+ #( 0 1 0 -1))
+
+(defstruct (map-generator (:constructor %make-map-generator (city)))
+  (city nil)
+  (prng nil)
+  (create-island :seldom :type keyword) ; :never, :always, :seldom
+  (tree-level -1 :type fixnum)
+  (curve-level -1 :type fixnum)
+  (lake-level -1 :type fixnum)
+  (x-start 0 :type fixnum)
+  (y-start 0 :type fixnum)
+  (map-x 0 :type fixnum)
+  (map-y 0 :type fixnum)
+  (dir 0 :type fixnum)
+  (last-dir 0 :type fixnum))
+
+(defun make-map-generator (city &key (create-island :seldom)
+                                     (tree-level -1)
+                                     (curve-level -1)
+                                     (lake-level -1))
+  (let ((mg (%make-map-generator city)))
+    (setf (map-generator-create-island mg) create-island
+          (map-generator-tree-level mg) tree-level
+          (map-generator-curve-level mg) curve-level
+          (map-generator-lake-level mg) lake-level)
+    mg))
+
+(defun %mg-erand (mg limit)
+  (let ((rng (map-generator-prng mg)))
+    (min (jrand-next-int rng limit)
+         (jrand-next-int rng limit))))
+
+(defun %mg-put-on-map (mg map-char xoff yoff)
+  (when (/= map-char 0)
+    (let* ((city (map-generator-city mg))
+           (xloc (+ (map-generator-map-x mg) xoff))
+           (yloc (+ (map-generator-map-y mg) yoff)))
+      (when (test-bounds city xloc yloc)
+        (let* ((grid (city-map city))
+               (tmp (aref grid yloc xloc)))
+          (when (/= tmp +dirt+)
+            (let ((tid (logand tmp +lomask+)))
+              (when (and (= tid +river+) (/= map-char +channel+))
+                (return-from %mg-put-on-map))
+              (when (= tid +channel+)
+                (return-from %mg-put-on-map))))
+          (setf (aref grid yloc xloc) map-char))))))
+
+(defun %mg-briv-plop (mg)
+  (dotimes (x 9)
+    (dotimes (y 9)
+      (%mg-put-on-map mg (aref +br-matrix+ y x) x y))))
+
+(defun %mg-sriv-plop (mg)
+  (dotimes (x 6)
+    (dotimes (y 6)
+      (%mg-put-on-map mg (aref +sr-matrix+ y x) x y))))
+
+(defun %mg-clear-map (mg)
+  (let* ((city (map-generator-city mg))
+         (grid (city-map city))
+         (h (city-height city))
+         (w (city-width city)))
+    (dotimes (y h)
+      (dotimes (x w)
+        (setf (aref grid y x) +dirt+)))))
+
+(defun %mg-make-naked-island (mg)
+  (let* ((island-radius 18)
+         (city (map-generator-city mg))
+         (grid (city-map city))
+         (world-x (city-width city))
+         (world-y (city-height city)))
+    (dotimes (y world-y)
+      (dotimes (x world-x)
+        (setf (aref grid y x) +river+)))
+    (loop for y from 5 below (- world-y 5) do
+      (loop for x from 5 below (- world-x 5) do
+        (setf (aref grid y x) +dirt+)))
+    (loop for x from 0 below (- world-x 5) by 2 do
+      (setf (map-generator-map-x mg) x
+            (map-generator-map-y mg) (%mg-erand mg (1+ island-radius)))
+      (%mg-briv-plop mg)
+      (setf (map-generator-map-y mg) (- (- world-y 10) (%mg-erand mg (1+ island-radius))))
+      (%mg-briv-plop mg)
+      (setf (map-generator-map-y mg) 0)
+      (%mg-sriv-plop mg)
+      (setf (map-generator-map-y mg) (- world-y 6))
+      (%mg-sriv-plop mg))
+    (loop for y from 0 below (- world-y 5) by 2 do
+      (setf (map-generator-map-y mg) y
+            (map-generator-map-x mg) (%mg-erand mg (1+ island-radius)))
+      (%mg-briv-plop mg)
+      (setf (map-generator-map-x mg) (- (- world-x 10) (%mg-erand mg (1+ island-radius))))
+      (%mg-briv-plop mg)
+      (setf (map-generator-map-x mg) 0)
+      (%mg-sriv-plop mg)
+      (setf (map-generator-map-x mg) (- world-x 6))
+      (%mg-sriv-plop mg))))
+
+(defun %mg-get-rand-start (mg)
+  (let* ((city (map-generator-city mg))
+         (rng (map-generator-prng mg))
+         (xs (+ 40 (jrand-next-int rng (- (city-width city) 79))))
+         (ys (+ 33 (jrand-next-int rng (- (city-height city) 66)))))
+    (setf (map-generator-x-start mg) xs
+          (map-generator-y-start mg) ys
+          (map-generator-map-x mg) xs
+          (map-generator-map-y mg) ys)))
+
+(defun %mg-move-map (mg dir)
+  (let ((d (logand dir 7)))
+    (incf (map-generator-map-x mg) (aref +dir-tab-x+ d))
+    (incf (map-generator-map-y mg) (aref +dir-tab-y+ d))))
+
+(defun %mg-do-briv (mg)
+  (let* ((city (map-generator-city mg))
+         (rng (map-generator-prng mg))
+         (cl (map-generator-curve-level mg))
+         (r1 (if (< cl 0) 100 (+ cl 10)))
+         (r2 (if (< cl 0) 200 (+ cl 100))))
+    (loop while (test-bounds city (+ (map-generator-map-x mg) 4)
+                                  (+ (map-generator-map-y mg) 4))
+          do (%mg-briv-plop mg)
+             (if (< (jrand-next-int rng (1+ r1)) 10)
+                 (setf (map-generator-dir mg) (map-generator-last-dir mg))
+                 (progn
+                   (when (> (jrand-next-int rng (1+ r2)) 90)
+                     (incf (map-generator-dir mg)))
+                   (when (> (jrand-next-int rng (1+ r2)) 90)
+                     (decf (map-generator-dir mg)))))
+             (%mg-move-map mg (map-generator-dir mg)))))
+
+(defun %mg-do-sriv (mg)
+  (let* ((city (map-generator-city mg))
+         (rng (map-generator-prng mg))
+         (cl (map-generator-curve-level mg))
+         (r1 (if (< cl 0) 100 (+ cl 10)))
+         (r2 (if (< cl 0) 200 (+ cl 100))))
+    (loop while (test-bounds city (+ (map-generator-map-x mg) 3)
+                                  (+ (map-generator-map-y mg) 3))
+          do (%mg-sriv-plop mg)
+             (if (< (jrand-next-int rng (1+ r1)) 10)
+                 (setf (map-generator-dir mg) (map-generator-last-dir mg))
+                 (progn
+                   (when (> (jrand-next-int rng (1+ r2)) 90)
+                     (incf (map-generator-dir mg)))
+                   (when (> (jrand-next-int rng (1+ r2)) 90)
+                     (decf (map-generator-dir mg)))))
+             (%mg-move-map mg (map-generator-dir mg)))))
+
+(defun %mg-do-rivers (mg)
+  (let ((rng (map-generator-prng mg)))
+    (let ((d (jrand-next-int rng 4)))
+      (setf (map-generator-dir mg) d
+            (map-generator-last-dir mg) d))
+    (%mg-do-briv mg)
+    (setf (map-generator-map-x mg) (map-generator-x-start mg)
+          (map-generator-map-y mg) (map-generator-y-start mg))
+    (let ((d (logxor (map-generator-last-dir mg) 4)))
+      (setf (map-generator-dir mg) d
+            (map-generator-last-dir mg) d))
+    (%mg-do-briv mg)
+    (setf (map-generator-map-x mg) (map-generator-x-start mg)
+          (map-generator-map-y mg) (map-generator-y-start mg)
+          (map-generator-last-dir mg) (jrand-next-int rng 4))
+    (%mg-do-sriv mg)))
+
+(defun %mg-make-lakes (mg)
+  (let* ((city (map-generator-city mg))
+         (rng (map-generator-prng mg))
+         (ll (map-generator-lake-level mg))
+         (lim1 (if (< ll 0)
+                   (jrand-next-int rng 11)
+                   (truncate ll 2))))
+    (loop repeat lim1 do
+      (let ((x (+ (jrand-next-int rng (- (city-width city) 20)) 10))
+            (y (+ (jrand-next-int rng (- (city-height city) 19)) 10))
+            (lim2 (+ (jrand-next-int rng 13) 2)))
+        (loop repeat lim2 do
+          (setf (map-generator-map-x mg) (+ (- x 6) (jrand-next-int rng 13))
+                (map-generator-map-y mg) (+ (- y 6) (jrand-next-int rng 13)))
+          (if (/= (jrand-next-int rng 5) 0)
+              (%mg-sriv-plop mg)
+              (%mg-briv-plop mg)))))))
+
+(defun %mg-smooth-river (mg)
+  (let* ((city (map-generator-city mg))
+         (grid (city-map city))
+         (rng (map-generator-prng mg))
+         (h (city-height city))
+         (w (city-width city)))
+    (dotimes (my h)
+      (dotimes (mx w)
+        (when (= (aref grid my mx) +redge+)
+          (let ((bitindex 0))
+            (dotimes (z 4)
+              (setf bitindex (ash bitindex 1))
+              (let ((xtem (+ mx (aref +mg-dx+ z)))
+                    (ytem (+ my (aref +mg-dy+ z))))
+                (when (test-bounds city xtem ytem)
+                  (let ((nb (logand (aref grid ytem xtem) +lomask+)))
+                    (when (and (/= nb +dirt+)
+                               (or (< nb +woods-low+) (> nb +woods-high+)))
+                      (setf bitindex (logior bitindex 1)))))))
+            (let ((temp (aref +red-tab+ (logand bitindex 15))))
+              (when (and (/= temp +river+) (/= (jrand-next-int rng 2) 0))
+                (incf temp))
+              (setf (aref grid my mx) temp))))))))
+
+(defun %mg-tree-splash (mg xloc yloc)
+  (let* ((city (map-generator-city mg))
+         (grid (city-map city))
+         (rng (map-generator-prng mg))
+         (tl (map-generator-tree-level mg))
+         (dis (if (< tl 0)
+                  (+ (jrand-next-int rng 151) 50)
+                  (+ (jrand-next-int rng (+ 101 (* tl 2))) 50))))
+    (setf (map-generator-map-x mg) xloc
+          (map-generator-map-y mg) yloc)
+    (loop repeat dis do
+      (let ((d (jrand-next-int rng 8)))
+        (%mg-move-map mg d)
+        (let ((mx (map-generator-map-x mg))
+              (my (map-generator-map-y mg)))
+          (unless (test-bounds city mx my)
+            (return-from %mg-tree-splash))
+          (when (= (logand (aref grid my mx) +lomask+) +dirt+)
+            (setf (aref grid my mx) +woods+)))))))
+
+(defun %mg-smooth-trees (mg)
+  (let* ((city (map-generator-city mg))
+         (grid (city-map city))
+         (h (city-height city))
+         (w (city-width city)))
+    (dotimes (my h)
+      (dotimes (mx w)
+        (when (tile-tree-p (aref grid my mx))
+          (let ((bitindex 0))
+            (dotimes (z 4)
+              (setf bitindex (ash bitindex 1))
+              (let ((xtem (+ mx (aref +mg-dx+ z)))
+                    (ytem (+ my (aref +mg-dy+ z))))
+                (when (and (test-bounds city xtem ytem)
+                           (tile-tree-p (aref grid ytem xtem)))
+                  (setf bitindex (logior bitindex 1)))))
+            (let ((temp (aref +ted-tab+ (logand bitindex 15))))
+              (when (and (/= temp 0) (/= temp +woods+))
+                (when (/= (logand (+ mx my) 1) 0)
+                  (decf temp 8)))
+              (setf (aref grid my mx) temp))))))))
+
+(defun %mg-do-trees (mg)
+  (let* ((city (map-generator-city mg))
+         (rng (map-generator-prng mg))
+         (tl (map-generator-tree-level mg))
+         (amount (if (< tl 0)
+                     (+ (jrand-next-int rng 101) 50)
+                     (+ tl 3)))
+         (w (city-width city))
+         (h (city-height city)))
+    (loop repeat amount do
+      (let ((xloc (jrand-next-int rng w))
+            (yloc (jrand-next-int rng h)))
+        (%mg-tree-splash mg xloc yloc)))
+    (%mg-smooth-trees mg)
+    (%mg-smooth-trees mg)))
+
+(defun %mg-make-island (mg)
+  (%mg-make-naked-island mg)
+  (%mg-smooth-river mg)
+  (%mg-do-trees mg))
+
+(defun generate-map (mg seed)
+  "Executes the deterministic MapGenerator pipeline for SEED."
+  (setf (map-generator-prng mg) (make-java-random seed))
+  (when (and (eq (map-generator-create-island mg) :seldom)
+             (< (jrand-next-int (map-generator-prng mg) 100) 10))
+    (%mg-make-island mg)
+    (return-from generate-map (map-generator-city mg)))
+  (if (eq (map-generator-create-island mg) :always)
+      (%mg-make-naked-island mg)
+      (%mg-clear-map mg))
+  (%mg-get-rand-start mg)
+  (when (/= (map-generator-curve-level mg) 0)
+    (%mg-do-rivers mg))
+  (when (/= (map-generator-lake-level mg) 0)
+    (%mg-make-lakes mg))
+  (%mg-smooth-river mg)
+  (when (/= (map-generator-tree-level mg) 0)
+    (%mg-do-trees mg))
+  (map-generator-city mg))
+
+(defun generate-some-city (city seed &key (create-island :seldom))
+  "Generates a deterministic map into CITY from SEED and fires wholeMapChanged."
+  (let ((mg (make-map-generator city :create-island create-island)))
+    (generate-map mg seed)
+    (fire-whole-map-changed city)
+    city))
+
+(defun generate-new-city (city)
+  "Generates a new random map into CITY using its PRNG."
+  (generate-some-city city (jrand-next-long (city-prng city))))
