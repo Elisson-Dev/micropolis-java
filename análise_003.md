@@ -1,6 +1,8 @@
 # Diagrama Mermaid Unificado de Classes — MicropolisJ
 
-Diagrama `classDiagram` único com todos os **62 arquivos/tipos de topo** do projeto mais a interface interna `Micropolis.Listener` (**63 tipos** ao todo), agrupados por pacote (`namespace`).
+Diagrama `classDiagram` único com todos os **62 arquivos/tipos de topo** da implementação Java/Swing na raiz mais a interface interna `Micropolis.Listener` (**63 tipos** ao todo), agrupados por pacote (`namespace`).
+
+> **Port Python/Pygame:** o diagrama unificado correspondente para os módulos Python/Pygame encontra-se em `micropolis-py_pygames/análise_003.md`.
 
 ```mermaid
 classDiagram

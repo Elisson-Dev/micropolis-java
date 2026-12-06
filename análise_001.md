@@ -1,7 +1,7 @@
 # Análise Técnica — MicropolisJ
 
 ## 1. Visão Geral
-- **Projeto:** MicropolisJ (port em Java do Micropolis / SimCity clássico).
+- **Projeto:** MicropolisJ (port em Java do Micropolis clássico).
 - **Tamanho:** **21.424 linhas** em **62 arquivos Java** (incluindo Javadoc e comentários didáticos em PT-BR; ~15.016 linhas antes da documentação), além de assets gráficos (`graphics/`, `resources/`), efeitos sonoros (`.wav`) e arquivos de internacionalização em 5 idiomas (`strings/`: `en`, `pt-BR`, `de`, `fr`, `sv`).
 - **Stack:** Java puro + **Swing/AWT** para interface, `javax.sound` para áudio, script shell `compile.sh` para build em JDKs modernos e **Apache Ant** (`build.xml`, legado) para empacotamento em JAR.
 - **Dependências externas:** nenhuma em tempo de execução (`extlib/` vazio).
@@ -67,7 +67,7 @@ O projeto divide-se em 5 pacotes:
 
 ## 5. Qualidade Estrutural, Performance e Manutenibilidade
 - **God Classes:** `Micropolis.java` (3.477 linhas) e `MainWindow.java` (2.426 linhas) concentram cerca de **28%** do projeto inteiro (incluindo documentação). Simulação, persistência `.cty`, orçamento, desastres, mensagens e propagação de energia poderiam ser separados em classes coesas.
-- **Ausência de testes automatizados:** não há diretório de testes nem cobertura unitária. Como o `engine` é headless e aceita um `PRNG` configurável, é altamente testável de forma determinística.
+- **Ausência de testes automatizados no núcleo Java:** não há diretório de testes JUnit na base Java (embora o `engine` seja headless e aceite um `PRNG` configurável). Em contrapartida, o port `micropolis-py-Tkinter/tests/` já fornece 8 testes automatizados (incluindo equivalência determinística com o Java) e `micropolis-py_pygames/` conta com verificação headless de simulação, `.cty` e renderização Pygame.
 - **Varredura total em `animateTiles()`:** `Micropolis.java:2908-2924` itera sobre todos os 12.000 tiles a cada tick de animação, disparando `fireTileChanged()` individualmente para cada tile alterado em vez de rastrear apenas tiles animados ou agrupar regiões sujas.
 - **Encapsulamento fraco e código morto:**
   - Campos internos expostos como `public` ou package-private mutáveis em `Micropolis`, `Sprite` (`Sprite.java:58-82`) e `CityEval`.
@@ -79,3 +79,20 @@ O projeto divide-se em 5 pacotes:
 - `build.xml:75-84` (legado) define `source="1.6" target="1.6"`, incompatível com JDKs modernos (no ambiente atual há **OpenJDK 25**, que não aceita `-source 1.6`, além de o `ant` não estar instalado).
 - `build.xml:36-40` utiliza `<native2ascii>` para converter arquivos `.utf8` em `.properties`. Desde o **Java 9**, `ResourceBundle` lê arquivos `.properties` em UTF-8 nativamente, tornando essa etapa desnecessária.
 - Para contornar essas limitações em JDKs modernos sem alterar a estrutura legada, o repositório fornece o script `./compile.sh`, que compila com `javac -encoding UTF-8`, gera os spritesheets em modo headless (`MakeTiles`), copia os recursos e `.properties`/`.utf8` e empacota `micropolisj.jar`.
+
+---
+
+## 7. Ampliação do Repositório — Ports em Python (`micropolis-py-Tkinter/` e `micropolis-py_pygames/`)
+
+Além da implementação Java/Swing na raiz, o repositório reúne dois ports derivados em **Python 3**, ambos preservando a hierarquia de pacotes (`src/micropolisj/{engine,gui,util,build_tool}`), os assets (`graphics/`, `resources/`, `strings/`), o formato binário `.cty` (27.120 bytes) e o licenciamento **GNU GPLv3 + termos adicionais da Seção 7** (`COPYING` idêntico byte-a-byte nas três árvores):
+
+| Variante | Diretório | Código-fonte (`src/`) | Interface / Dependências | Build e Execução | Testes / Verificação | Documentação Específica |
+|---|---|---:|---|---|---|---|
+| **Java / Swing** | raiz (`/`) | 62 `.java` (21.424 linhas) | Swing/AWT, `javax.sound` (JDK 7+, sem deps externas) | `./compile.sh` e `java -jar micropolisj.jar` | Smoke test headless (`MapGenerator` + `animate()`) | `README`, `INSTALL`, `HACKING`, `análise_001.md`–`004.md` |
+| **Python / Tkinter** | `micropolis-py-Tkinter/` | 70 `.py` (15.959 linhas) | Python 3.10+, Tkinter (stdlib) + Pillow (opcional/build) | `python3 micropolis-py-Tkinter/run.py` | 8 testes `unittest` em `tests/` (equivalência `JavaRandom`, mapa, 500 ticks e `.cty`) | `README.md`, `CONVERSION_GUIDE.md`, `README.orig.md` |
+| **Python / Pygame** | `micropolis-py_pygames/` | 71 `.py` (14.665 linhas) | Python 3.10+, `pygame>=2.5.0`, `Pillow>=10.0.0` | `./micropolis-py_pygames/run.sh` (auto-venv + `./build.sh`) | `py_compile` (71/71), simulação headless, round-trip `.cty` e renderização Pygame `SDL_VIDEODRIVER=dummy` | `README`, `INSTALL`, `HACKING`, `análise_001.md`–`004.md` |
+
+### Destaques da variante `micropolis-py_pygames/`
+- **Cabeçalhos e licença:** todos os 71 arquivos `.py` preservam o cabeçalho de copyright (Jason Long / Electronic Arts Inc.) e referência à GNU GPLv3 + termos adicionais; `micropolis-py_pygames/COPYING` é cópia literal do `COPYING` da raiz e `micropolis-py_pygames/README` reproduz na íntegra os termos adicionais da GPL Seção 7.
+- **Correções herdadas da análise Java:** elimina o vazamento de linhas de áudio (cache de `pygame.mixer.Sound`), fecha streams com gerenciadores `with`, corrige `ToolStroke.get_bounds()` para arraste negativo em X, protege `generate_budget()` contra saldo negativo e acelera `animate_tiles()` via `Tiles.get_anim_next_table()`.
+- **Análise técnica dedicada:** detalhes arquiteturais, riscos residuais e diagramas UML da variante Pygame estão documentados em `micropolis-py_pygames/análise_001.md` até `análise_004.md`.

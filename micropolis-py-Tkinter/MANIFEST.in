@@ -1,0 +1,10 @@
+include COPYING
+include README.md
+include README.orig.md
+include CONVERSION_GUIDE.md
+include run.py
+recursive-include graphics *
+recursive-include resources *
+recursive-include strings *
+recursive-include tests *
+recursive-include src *.py

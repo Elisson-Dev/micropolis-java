@@ -137,3 +137,13 @@ Em uma rodada posterior de revisão completa (sem alterar nenhuma linha de códi
 - **Correção de erro de doclint em `TileConstants.java`:** ajustados os cabeçalhos Javadoc `<h3>` para `<h2>` (eliminando o único erro do utilitário `javadoc`).
 - **Comentários da troca dinâmica de idioma:** atualizados os Javadocs em `MainWindow.java` (incluindo `LanguageOption`, `makeMenu()` e `reloadOptions()`), `TranslationTool.java` (`-Dmicropolisj.ignore_language_pref=true`) e nos 7 painéis/diálogos Swing que mantêm referências de instância aos `ResourceBundle`s de `MainWindow`.
 - **Documentação de pacotes e guias do projeto:** revisados e sincronizados `src/micropolisj/engine/package.html`, `src/micropolisj/gui/package.html` (corrigindo `funtionality` e `OverlapMapView`), `README`, `INSTALL`, `HACKING`, `FILE_FORMAT.txt` (corrigindo `commericial` e detalhando offsets/campos), `graphics/HACKING.txt`, `TODO` (`tfDensity` → `trfDensity`) e `análise_001.md`–`análise_004.md` (contagens, diagramas e referências de linha atualizadas).
+
+---
+
+## 5. Ampliação do Repositório — Ports em Python
+
+Após a documentação integral da base Java, o repositório foi ampliado com dois ports derivados em **Python 3**, ambos sob a mesma licença **GNU GPLv3 + termos adicionais da Seção 7** (`COPYING` preservado na íntegra em todas as subárvores):
+
+- **`micropolis-py-Tkinter/` (Python 3 + Tkinter):** 70 módulos `.py` em `src/` (15.959 linhas) + 8 testes automatizados em `tests/` validando equivalência determinística com o Java (`JavaRandom`, geração de mapas, 500 ticks de simulação e interoperabilidade `.cty`). Documentação em `micropolis-py-Tkinter/README.md`, `CONVERSION_GUIDE.md` e `README.orig.md`.
+- **`micropolis-py_pygames/` (Python 3 + Pygame + Pillow):** 71 módulos `.py` em `src/` (14.665 linhas) com cabeçalho GPLv3 em 100% dos arquivos, motor headless desacoplado, GUI interativa em Pygame, `MakeTiles` com Pillow, `TranslationTool` em Pygame e documentação didática/UML dedicada em `micropolis-py_pygames/análise_001.md`–`análise_004.md`.
+- **Consistência e conformidade:** `.gitignore` da raiz e dos ports sincronizados para ignorar ambientes virtuais (`.venv/`), caches Python e diretórios `build/`; `README` da raiz e `micropolis-py_pygames/README` alinhados com aviso explícito de versão modificada e reprodução integral dos termos adicionais da GPL Seção 7.

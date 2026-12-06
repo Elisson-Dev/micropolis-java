@@ -55,7 +55,63 @@ This repository contains a modified version of MicropolisJ 1.7 adding:
   * Runtime language switching in the GUI (Options -> Language);
   * Modern JDK build script (`compile.sh`);
   * Didactic PT-BR Javadoc/comments and technical documentation
-    (`análise_001.md` through `análise_004.md`).
+    (`análise_001.md` through `análise_004.md`);
+  * Python 3/Tkinter port in `micropolis-py-Tkinter/` (engine, GUI, build
+    tools and tests), derived from the Java sources and distributed under the
+    same GPLv3-or-later terms described below;
+  * Python 3/Pygame port in `micropolis-py_pygames/` (headless engine, Pygame
+    GUI, Pillow tile builders, Pygame translation tool and PT-BR analyses),
+    derived from the Java sources and distributed under the same GPLv3-or-later
+    terms and GPL Section 7 additional terms described below.
+
+
+Python/Tkinter Port (`micropolis-py-Tkinter/`)
+----------------------------------------------
+
+This repository also includes `micropolis-py-Tkinter/`, a derivative port of
+MicropolisJ to Python 3. It preserves the package hierarchy, class and method
+names, `JavaRandom` sequence and `.cty` save-file behavior of the Java
+version; the Swing interface is replaced by a Tkinter GUI.
+
+  * Run without installing: `python3 micropolis-py-Tkinter/run.py`
+  * Usage, tests and structure: `micropolis-py-Tkinter/README.md`
+  * Java-to-Python conventions: `micropolis-py-Tkinter/CONVERSION_GUIDE.md`
+
+This port is also a modified version of MicropolisJ and must be marked as
+such, not identified as the original program. It retains the copyright
+notices of Jason Long and Electronic Arts Inc., the original upstream README
+in `micropolis-py-Tkinter/README.orig.md`, and the full GPL text in
+`micropolis-py-Tkinter/COPYING`. The SimCity name and any other Electronic
+Arts trademarks remain the property of their owners; no trademark or
+publicity rights are granted (see "ADDITIONAL TERMS" below).
+
+
+Python/Pygame Port (`micropolis-py_pygames/`)
+---------------------------------------------
+
+This repository also includes `micropolis-py_pygames/`, a derivative port of
+MicropolisJ to Python 3 + Pygame + Pillow. It preserves the original package
+hierarchy (`src/micropolisj/{engine,gui,util,build_tool}`), data-driven tile
+definitions (`graphics/tiles.rc`), `.cty` binary save-file compatibility and
+the 5 UI languages (`en`, `pt-BR`, `de`, `fr`, `sv`), replacing Swing/AWT
+with an interactive Pygame GUI and Pillow-based spritesheet builders.
+
+  * Setup, generate tiles and run: `./micropolis-py_pygames/run.sh`
+  * Rebuild spritesheets only: `./micropolis-py_pygames/build.sh`
+  * Run via module (with `pygame` and `Pillow` installed):
+    `PYTHONPATH=micropolis-py_pygames/src python3 -m micropolisj`
+  * Usage, build and localization docs: `micropolis-py_pygames/README`,
+    `micropolis-py_pygames/INSTALL`, `micropolis-py_pygames/HACKING`
+  * Technical analyses and UML diagrams:
+    `micropolis-py_pygames/análise_001.md` through `análise_004.md`
+
+This port is also a modified version of MicropolisJ and must be marked as
+such, not identified as the original program. It retains the copyright
+notices of Jason Long and Electronic Arts Inc. in all source headers and in
+`micropolis-py_pygames/README`, as well as the verbatim GNU GPLv3 text in
+`micropolis-py_pygames/COPYING`. The SimCity name and any other Electronic
+Arts trademarks remain the property of their owners; no trademark or
+publicity rights are granted (see "ADDITIONAL TERMS" below).
 
 
 Additional Documentation
@@ -66,10 +122,17 @@ Additional Documentation
   * FILE_FORMAT.txt       - Binary `.cty` save file format specification
   * TODO                  - Known issues and planned improvements
   * graphics/HACKING.txt  - Tile recipe (`tiles.rc`) and spritesheet generation
-  * análise_001.md        - Technical analysis (architecture, risks, build)
+  * análise_001.md        - Technical analysis (architecture, risks, build, ports)
   * análise_002.md        - Subsystem UML class diagrams (Mermaid)
   * análise_003.md        - Unified UML class diagram (Mermaid)
   * análise_004.md        - PT-BR didactic documentation log and study guide
+  * micropolis-py-Tkinter/README.md            - Python/Tkinter port usage and tests
+  * micropolis-py-Tkinter/CONVERSION_GUIDE.md  - Java-to-Python conversion conventions
+  * micropolis-py-Tkinter/README.orig.md       - Unmodified upstream README (attribution)
+  * micropolis-py_pygames/README               - Python/Pygame port overview and license terms
+  * micropolis-py_pygames/INSTALL              - Python/Pygame setup and build instructions
+  * micropolis-py_pygames/HACKING              - Python/Pygame localization and TranslationTool
+  * micropolis-py_pygames/análise_001.md..004  - Python/Pygame technical analyses and UML diagrams
 
 See the COPYING file for the full text copy of the GNU General Public
 License.

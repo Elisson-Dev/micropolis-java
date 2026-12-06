@@ -1,6 +1,8 @@
 # Diagrama UML de Classes — MicropolisJ
 
-Mapeamento completo dos **62 arquivos/tipos de topo** do projeto **MicropolisJ** mais **7 tipos internos relevantes** (**69 tipos** no total), organizado em visão macro de pacotes e **4 diagramas UML (`classDiagram`)** por subsistema.
+Mapeamento completo dos **62 arquivos/tipos de topo** do projeto **MicropolisJ** (implementação Java/Swing na raiz) mais **7 tipos internos relevantes** (**69 tipos** no total), organizado em visão macro de pacotes e **4 diagramas UML (`classDiagram`)** por subsistema.
+
+> **Ports em Python neste repositório:** para os diagramas UML correspondentes da variante **Python/Pygame**, consulte `micropolis-py_pygames/análise_002.md`; para as convenções de mapeamento Java → Python da variante **Python/Tkinter**, consulte `micropolis-py-Tkinter/CONVERSION_GUIDE.md`.
 
 ---
 

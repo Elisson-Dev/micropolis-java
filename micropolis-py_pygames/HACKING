@@ -1,0 +1,19 @@
+Localization and TranslationTool (Python/Pygame)
+================================================
+
+MicropolisPy uses `.properties` / `.utf8` bundles located in `strings/`:
+  * `GuiStrings*.properties`
+  * `CityStrings*.properties`
+  * `CityMessages*.properties`
+  * `StatusMessages*.properties`
+
+Supported languages out of the box: `en`, `pt-BR`, `de`, `fr`, `sv`.
+
+To edit or create a new translation interactively in Pygame:
+
+    PYTHONPATH=src python3 -m micropolisj.util.translation_tool
+
+Translations are saved in UTF-8 under `~/micropolis-translations/micropolisj/`
+and can be tested immediately using the "Test" button (which launches the game
+with `MICROPOLIS_IGNORE_LANG_PREF=1`, `MICROPOLIS_LANG=<code>`, and
+`MICROPOLIS_STRINGS_DIR=<working_dir>/micropolisj`).

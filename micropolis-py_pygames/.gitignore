@@ -1,0 +1,29 @@
+# Ambiente virtual Python (criado automaticamente por ./run.sh ou ./build.sh)
+.venv/
+venv/
+
+# Bytecode, empacotamento e caches do Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Artefatos de build gerados por ./build.sh (spritesheets tiles.png / tiles.idx)
+/build/
+/graphics/generated/
+
+# Arquivos gerados em tempo de execução (cidades salvas e traduções locais)
+*.cty
+/micropolisj/
+
+# Editores / SO
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

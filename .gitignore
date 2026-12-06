@@ -12,6 +12,22 @@
 /MicropolisJ.app/
 micropolisj-*.zip
 
+# Artefatos Python e build dos ports (micropolis-py-Tkinter/ e micropolis-py_pygames/)
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+/micropolis-py_pygames/build/
+/micropolis-py_pygames/graphics/generated/
+/micropolis-py-Tkinter/build/
+/micropolis-py-Tkinter/dist/
+
 # Arquivos gerados em tempo de execução (cidades salvas e traduções locais)
 *.cty
 /micropolisj/

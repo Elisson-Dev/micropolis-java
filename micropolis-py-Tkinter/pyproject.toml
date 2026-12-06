@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "micropolis-py"
+version = "1.7.0"
+description = "Conversão do MicropolisJ (Java) para Python 3"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+authors = [
+  { name = "Jason Long", email = "jason@long.name" },
+]
+keywords = ["micropolis", "simcity", "game", "simulation"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+  "Topic :: Games/Entertainment :: Simulation",
+]
+
+[project.optional-dependencies]
+gui = ["Pillow>=9.0"]
+
+[project.scripts]
+micropolis-py = "micropolisj.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools]
+include-package-data = false

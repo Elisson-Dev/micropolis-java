@@ -1,0 +1,62 @@
+Prerequisites
+=============
+
+To run MicropolisPy (`micropolis-py_pygames/`) you need:
+ * Python 3.10 or newer (tested on Python 3.12)
+ * `pygame>=2.5.0`
+ * `Pillow>=10.0.0` (used by `build_tool/make_tiles.py` and `rearrange_tiles.py`)
+
+
+Setup (Automatic)
+=================
+
+Both `./run.sh` and `./build.sh` automatically create `.venv/`, install
+`requirements.txt` (`pygame` and `Pillow`), and generate the tile spritesheets
+(`build/{16x16,8x8,32x32,sm}/tiles.{png,idx}`) on first run:
+
+    ./run.sh
+
+To rebuild only the tile spritesheets:
+
+    ./build.sh
+
+To clean generated build artifacts (`build/`):
+
+    ./build.sh clean
+
+To remove both `build/` and `.venv/`:
+
+    ./build.sh distclean
+
+
+Manual Setup (Optional)
+=======================
+
+  1. Create and activate a virtual environment:
+
+       python3 -m venv .venv
+       source .venv/bin/activate
+
+  2. Install dependencies:
+
+       pip install -r requirements.txt
+
+  3. Generate the tile spritesheets (`16x16`, `8x8`, `32x32`, `sm`):
+
+       ./build.sh
+
+
+Running MicropolisPy
+====================
+
+Run the launcher script:
+
+    ./run.sh
+
+Or invoke the Python package directly:
+
+    PYTHONPATH=src python3 -m micropolisj
+
+To launch the built-in Pygame translation editor directly:
+
+    PYTHONPATH=src python3 -m micropolisj.util.translation_tool
